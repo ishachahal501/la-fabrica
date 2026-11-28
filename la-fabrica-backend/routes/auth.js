@@ -1,7 +1,8 @@
 const express = require('express');
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const User = require('../models/User');
 const Session = require('../models/Session');
 const Invitation = require('../models/Invitation');
@@ -9,15 +10,24 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
-// Rate limiting for auth endpoints (disabled in test suite)
-const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 20,
-    standardHeaders: true,
+// Separate rate limiters per auth flow (disabled in test suite)
+const mkLimiter = (windowMs, limit, extra = {}) => rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: 'draft-7',
     legacyHeaders: false,
     skip: () => process.env.NODE_ENV === 'test',
-    message: { message: 'Too many authentication attempts. Please try again after 15 minutes.' }
+    message: { message: 'Too many requests. Please try again later.' },
+    ...extra
 });
+
+const loginLimiter = mkLimiter(15 * 60 * 1000, 10, {
+    skipSuccessfulRequests: true,
+    keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${String(req.body?.email || '').toLowerCase().slice(0, 254)}`
+});
+const registerLimiter = mkLimiter(60 * 60 * 1000, 10);
+const inviteCreateLimiter = mkLimiter(15 * 60 * 1000, 30);
+const inviteValidateLimiter = mkLimiter(15 * 60 * 1000, 30);
 
 // Helper to generate random raw session token and SHA-256 hash
 function generateSessionToken() {
@@ -26,19 +36,8 @@ function generateSessionToken() {
     return { rawToken, tokenHash };
 }
 
-// GET /api/auth/designers - List designer accounts (restricted to authenticated users)
-router.get('/designers', protect, async (req, res) => {
-    try {
-        const designers = await User.find({ role: 'designer' }).select('name email _id');
-        res.json(designers);
-    } catch (error) {
-        console.error("FETCH DESIGNERS ERROR:", error);
-        res.status(500).json({ message: 'Server error fetching designers' });
-    }
-});
-
 // POST /api/auth/invitations - Designer creates an invitation code for an inventory user
-router.post('/invitations', authLimiter, protect, authorize('designer'), async (req, res) => {
+router.post('/invitations', inviteCreateLimiter, protect, authorize('designer'), async (req, res) => {
     try {
         const { invitedEmail } = req.body;
         const normalizedInvitedEmail = invitedEmail ? invitedEmail.toLowerCase().trim() : null;
@@ -80,7 +79,7 @@ router.get('/invitations', protect, authorize('designer'), async (req, res) => {
 });
 
 // GET /api/auth/invitations/validate - Public validation of an invitation code before registration
-router.get('/invitations/validate', authLimiter, async (req, res) => {
+router.get('/invitations/validate', inviteValidateLimiter, async (req, res) => {
     try {
         const { code } = req.query;
         if (!code || typeof code !== 'string' || !code.trim()) {
@@ -88,7 +87,7 @@ router.get('/invitations/validate', authLimiter, async (req, res) => {
         }
 
         const invitation = await Invitation.findOne({ code: code.trim().toUpperCase() })
-            .populate('designerId', 'name email');
+            .populate('designerId', 'name');
 
         if (!invitation) {
             return res.status(404).json({ message: 'Invitation code not found' });
@@ -105,7 +104,6 @@ router.get('/invitations/validate', authLimiter, async (req, res) => {
         res.json({
             valid: true,
             designerName: invitation.designerId?.name || 'Designer',
-            designerEmail: invitation.designerId?.email || '',
             invitedEmail: invitation.invitedEmail || null
         });
     } catch (error) {
@@ -115,7 +113,7 @@ router.get('/invitations/validate', authLimiter, async (req, res) => {
 });
 
 // POST /api/auth/register
-router.post('/register', authLimiter, async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
     const { name, email, password, role = 'designer', inviteCode } = req.body;
     try {
         if (!name || typeof name !== 'string' || !name.trim()) {
@@ -133,6 +131,11 @@ router.post('/register', authLimiter, async (req, res) => {
         if (!password || typeof password !== 'string' || password.length < 8) {
             return res.status(400).json({ message: 'Password must be at least 8 characters long' });
         }
+        if (Buffer.byteLength(password, 'utf8') > 72) {
+            return res.status(400).json({ message: 'Password must be 72 bytes or fewer' });
+        }
+
+        const passwordHash = await bcrypt.hash(password, 12);
 
         const normalizedEmail = email.toLowerCase().trim();
         const validRoles = ['designer', 'inventory'];
@@ -172,7 +175,7 @@ router.post('/register', authLimiter, async (req, res) => {
 
             if (existingInvite.invitedEmail && existingInvite.invitedEmail !== normalizedEmail) {
                 return res.status(400).json({ 
-                    message: `This invitation code was issued for ${existingInvite.invitedEmail}` 
+                    message: 'This invitation code was issued for a different email address' 
                 });
             }
 
@@ -229,7 +232,7 @@ router.post('/register', authLimiter, async (req, res) => {
             const createdUsers = await User.create([{
                 name: name.trim(),
                 email: normalizedEmail,
-                passwordHash: password,
+                passwordHash,
                 role,
                 assignedDesignerId: assignedDesigner
             }], sessionOpt);
@@ -301,7 +304,7 @@ router.post('/register', authLimiter, async (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', authLimiter, async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
     const { email, password, expectedRole } = req.body;
     try {
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -311,7 +314,10 @@ router.post('/login', authLimiter, async (req, res) => {
 
         const normalizedEmail = email.toLowerCase().trim();
         const user = await User.findOne({ email: normalizedEmail });
-        if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+        if (!user) {
+            await bcrypt.compare(password, '$2b$12$invalidhashpaddinginvalidhashpaddinginvalidhashpad');
+            return res.status(400).json({ message: 'Invalid credentials' });
+        }
 
         const isMatch = await user.matchPassword(password);
         if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
@@ -375,6 +381,96 @@ router.post('/logout', async (req, res) => {
         res.json({ message: 'Logged out successfully' });
     } catch (error) {
         res.status(500).json({ message: 'Logout error' });
+    }
+});
+
+// POST /api/auth/change-password - Changes password and revokes other sessions
+router.post('/change-password', protect, async (req, res) => {
+    const { currentPassword, newPassword } = req.body;
+    try {
+        if (!currentPassword || typeof currentPassword !== 'string') {
+            return res.status(400).json({ message: 'Current password is required' });
+        }
+        if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
+            return res.status(400).json({ message: 'New password must be at least 8 characters long' });
+        }
+        if (Buffer.byteLength(newPassword, 'utf8') > 72) {
+            return res.status(400).json({ message: 'Password must be 72 bytes or fewer' });
+        }
+
+        const user = await User.findById(req.user._id);
+        if (!user || !(await user.matchPassword(currentPassword))) {
+            return res.status(400).json({ message: 'Current password is incorrect' });
+        }
+
+        user.passwordHash = await bcrypt.hash(newPassword, 12);
+        await user.save();
+
+        await Session.deleteMany({
+            userId: req.user._id,
+            _id: { $ne: req.session._id }
+        });
+
+        res.json({ message: 'Password updated and other sessions signed out' });
+    } catch (error) {
+        console.error('CHANGE PASSWORD ERROR:', error.message || error);
+        res.status(500).json({ message: 'Failed to change password' });
+    }
+});
+
+// GET /api/auth/me/export - Export authenticated user data
+router.get('/me/export', protect, async (req, res) => {
+    try {
+        const Design = require('../models/Design');
+        const Inventory = require('../models/Inventory');
+
+        const [designs, inventory] = await Promise.all([
+            req.user.role === 'designer' ? Design.find({ designerId: req.user._id }).lean() : Promise.resolve([]),
+            Inventory.find({
+                designerId: req.user.role === 'designer' ? req.user._id : req.user.assignedDesignerId
+            }).lean()
+        ]);
+
+        res.json({
+            exportedAt: new Date().toISOString(),
+            user: {
+                id: req.user._id,
+                name: req.user.name,
+                email: req.user.email,
+                role: req.user.role,
+                assignedDesignerId: req.user.assignedDesignerId,
+                createdAt: req.user.createdAt
+            },
+            designs,
+            inventory
+        });
+    } catch (error) {
+        console.error('EXPORT ACCOUNT ERROR:', error.message || error);
+        res.status(500).json({ message: 'Failed to export account data' });
+    }
+});
+
+// DELETE /api/auth/me - Permanently delete account and owned resources
+router.delete('/me', protect, async (req, res) => {
+    try {
+        const Design = require('../models/Design');
+        const Inventory = require('../models/Inventory');
+
+        if (req.user.role === 'designer') {
+            await Promise.all([
+                Design.deleteMany({ designerId: req.user._id }),
+                Inventory.deleteMany({ designerId: req.user._id }),
+                Invitation.deleteMany({ designerId: req.user._id })
+            ]);
+        }
+
+        await Session.deleteMany({ userId: req.user._id });
+        await User.deleteOne({ _id: req.user._id });
+
+        res.json({ message: 'Account deleted successfully' });
+    } catch (error) {
+        console.error('DELETE ACCOUNT ERROR:', error.message || error);
+        res.status(500).json({ message: 'Failed to delete account' });
     }
 });
 

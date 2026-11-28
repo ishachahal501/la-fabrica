@@ -1,3 +1,4 @@
+process.env.NODE_ENV = 'test';
 require('dotenv').config({ path: __dirname + '/../.env' });
 const express = require('express');
 const cors = require('cors');
@@ -60,9 +61,10 @@ async function runIntegrityTests() {
   console.log('LA FABRICA INTEGRITY & SECURITY SUITE');
   console.log('========================================');
 
-  const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/test';
+  const uri = process.env.MONGO_URI_TEST;
+  require('./_guard')(uri);
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
-  console.log('✓ Connected to MongoDB database:', mongoose.connection.name);
+  console.log('✓ Connected to MongoDB test database:', mongoose.connection.name);
 
   server = app.listen(0);
   const port = server.address().port;
@@ -673,13 +675,17 @@ async function runIntegrityTests() {
   console.log('\n========================================');
   console.log('ALL INTEGRITY & SECURITY TESTS PASSED! ✓');
   console.log('========================================');
-
-  server.close();
-  await mongoose.disconnect();
 }
 
-runIntegrityTests().catch((err) => {
-  console.error('✗ Integrity test failed:', err);
-  if (server) server.close();
-  process.exit(1);
-});
+runIntegrityTests()
+  .catch((err) => {
+    console.error('✗ Integrity test failed:', err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (server) server.close();
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.db.dropDatabase().catch(() => {});
+      await mongoose.disconnect().catch(() => {});
+    }
+  });

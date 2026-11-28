@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../models/design_project.dart';
@@ -17,6 +16,7 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
   final ApiService _apiService = ApiService();
   String _userName = 'Designer';
   bool _isLoading = false;
+  String _searchQuery = '';
 
   final List<DesignProject> _projects = [];
 
@@ -35,6 +35,7 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
   }
 
   Future<void> _fetchDesigns() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final remoteDesigns = await _apiService.getDesigns();
     if (mounted) {
@@ -46,17 +47,12 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
         );
         
         Color apparelColor = const Color(0xff222523);
-        final rawData = d['designData']?.toString();
-        if (rawData != null && rawData.isNotEmpty && rawData != '{}') {
-          try {
-            final Map<String, dynamic> parsed = jsonDecode(rawData);
-            if (parsed['apparelColor'] != null) {
-              String hex = parsed['apparelColor'].toString().replaceAll('#', '');
-              if (hex.length == 6) hex = 'FF$hex';
-              final val = int.tryParse(hex, radix: 16);
-              if (val != null) apparelColor = Color(val);
-            }
-          } catch (_) {}
+        final rawColor = d['apparelColor']?.toString();
+        if (rawColor != null && rawColor.isNotEmpty) {
+          String hex = rawColor.replaceAll('#', '');
+          if (hex.length == 6) hex = 'FF$hex';
+          final val = int.tryParse(hex, radix: 16);
+          if (val != null) apparelColor = Color(val);
         }
 
         return DesignProject(
@@ -64,7 +60,7 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
           name: d['name'] ?? 'Untitled Design',
           type: type,
           color: apparelColor,
-          designData: rawData,
+          designData: null,
           edited: 'Saved in cloud',
         );
       }).toList();
@@ -96,6 +92,19 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
     );
 
     final createdId = res['design']?['_id']?.toString();
+    if (createdId == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res['message']?.toString() ?? 'Could not create the design. Please try again.',
+          ),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
     final newProject = DesignProject(
       id: createdId,
       name: project.name,
@@ -125,74 +134,120 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(34, 22, 34, 20),
-              child: Row(
-                children: [
-                  InkWell(
-                    onTap: _logout,
-                    child: const _Brand(),
-                  ),
-                  const SizedBox(width: 50),
-                  TextButton(
-                    onPressed: () {},
-                    child: const Text(
-                      'DESIGNS',
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 1.8,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xff171817),
-                        decoration: TextDecoration.underline,
-                        decorationThickness: 2,
+              padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 820;
+                  final brandAndNav = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () {},
+                        child: const _Brand(),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 20),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pushNamed(context, '/designer/inventory');
-                    },
-                    child: const Text(
-                      'Inventory',
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 1.8,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xff74756f),
+                      const SizedBox(width: 24),
+                      TextButton(
+                        onPressed: () {},
+                        child: const Text(
+                          'DESIGNS',
+                          style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 1.8,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xff171817),
+                            decoration: TextDecoration.underline,
+                            decorationThickness: 2,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  const Spacer(),
-                  SizedBox(
-                    width: 230,
+                      const SizedBox(width: 12),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.pushNamed(context, '/designer/inventory');
+                        },
+                        child: const Text(
+                          'Inventory',
+                          style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 1.8,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xff74756f),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                  final searchBox = SizedBox(
+                    width: narrow ? double.infinity : 230,
                     height: 42,
                     child: TextField(
+                      onChanged: (val) => setState(() => _searchQuery = val.trim()),
                       decoration: InputDecoration(
                         hintText: 'Search your designs',
                         prefixIcon: const Icon(Icons.search, size: 20),
                         filled: true,
                         fillColor: Colors.white,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(4), borderSide: BorderSide.none),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(4),
+                          borderSide: BorderSide.none,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 22),
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: const Color(0xffd9ee57),
-                    child: Text(
-                      initials.isEmpty ? 'DS' : initials,
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black),
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Text(_userName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  IconButton(
-                    icon: const Icon(Icons.logout, size: 18),
-                    tooltip: 'Logout',
-                    onPressed: _logout,
-                  ),
-                ],
+                  );
+                  final userRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: const Color(0xffd9ee57),
+                        child: Text(
+                          initials.isEmpty ? 'DS' : initials,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          _userName,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.logout, size: 18),
+                        tooltip: 'Logout',
+                        onPressed: _logout,
+                      ),
+                    ],
+                  );
+
+                  if (narrow) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [brandAndNav, userRow],
+                        ),
+                        const SizedBox(height: 12),
+                        searchBox,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      brandAndNav,
+                      const Spacer(),
+                      searchBox,
+                      const SizedBox(width: 22),
+                      userRow,
+                    ],
+                  );
+                },
               ),
             ),
             const Divider(height: 1),
@@ -286,15 +341,27 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
                           ),
                         )
                       else
-                        LayoutBuilder(
-                          builder: (_, constraints) {
-                            final columns = constraints.maxWidth > 1100 ? 4 : constraints.maxWidth > 700 ? 3 : 2;
-                            return GridView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: columns, crossAxisSpacing: 18, mainAxisSpacing: 18, childAspectRatio: .73),
-                              itemCount: _projects.length + 1,
-                              itemBuilder: (_, index) => index == _projects.length ? _NewDesignCard(onTap: _createProject) : _DesignCard(project: _projects[index], onTap: () => _openEditor(_projects[index])),
+                        Builder(
+                          builder: (_) {
+                            final q = _searchQuery.toLowerCase();
+                            final filtered = q.isEmpty
+                                ? _projects
+                                : _projects
+                                    .where((p) =>
+                                        p.name.toLowerCase().contains(q) ||
+                                        p.type.label.toLowerCase().contains(q))
+                                    .toList();
+                            return LayoutBuilder(
+                              builder: (_, constraints) {
+                                final columns = constraints.maxWidth > 1100 ? 4 : constraints.maxWidth > 700 ? 3 : 2;
+                                return GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: columns, crossAxisSpacing: 18, mainAxisSpacing: 18, childAspectRatio: .73),
+                                  itemCount: filtered.length + 1,
+                                  itemBuilder: (_, index) => index == filtered.length ? _NewDesignCard(onTap: _createProject) : _DesignCard(project: filtered[index], onTap: () => _openEditor(filtered[index])),
+                                );
+                              },
                             );
                           },
                         ),

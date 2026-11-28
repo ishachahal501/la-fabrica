@@ -15,6 +15,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
   List<dynamic> _inventory = [];
   Map<String, dynamic> _summary = {};
   bool _isLoading = true;
+  final Set<String> _updatingIds = {};
   String _searchQuery = '';
   String _statusFilter = 'all'; // 'all', 'low', 'critical', 'healthy'
 
@@ -32,8 +33,9 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
     await _fetchInventory();
   }
 
-  Future<void> _fetchInventory() async {
-    setState(() => _isLoading = true);
+  Future<void> _fetchInventory({bool showLoader = true}) async {
+    if (!mounted) return;
+    if (showLoader) setState(() => _isLoading = true);
     final items = await _apiService.getInventory();
     final summary = await _apiService.getInventorySummary();
     if (mounted) {
@@ -45,9 +47,24 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
     }
   }
 
-  Future<void> _updateStock(String id, String action, int quantity, {String? note}) async {
-    await _apiService.updateInventoryItem(id, action: action, quantity: quantity, note: note);
-    await _fetchInventory();
+  Future<bool> _updateStock(String id, String action, int quantity, {String? note}) async {
+    if (_updatingIds.contains(id)) return false;
+    setState(() => _updatingIds.add(id));
+    final res = await _apiService.updateInventoryItem(id, action: action, quantity: quantity, note: note);
+    final ok = res['_id'] != null;
+    if (mounted) {
+      setState(() => _updatingIds.remove(id));
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Update failed'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+    await _fetchInventory(showLoader: false);
+    return ok;
   }
 
   Future<void> _quickReplenish(dynamic item, int recommendedQty) async {
@@ -75,13 +92,13 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
     );
 
     if (confirmed == true) {
-      await _updateStock(
+      final ok = await _updateStock(
         item['_id'],
         'add',
         recommendedQty,
         note: 'Intelligent Replenishment Command +$recommendedQty units',
       );
-      if (mounted) {
+      if (ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('✓ Replenished +$recommendedQty units for ${item['productName']}'),
@@ -189,10 +206,23 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
         ],
       ),
     );
+    controller.dispose();
 
     if (result != null) {
-      await _apiService.updateInventoryItem(item['_id'], unitPrice: result);
-      await _fetchInventory();
+      final res = await _apiService.updateInventoryItem(
+        item['_id'],
+        unitPrice: result,
+        expectedVersion: (item['__v'] as num?)?.toInt(),
+      );
+      if (res['_id'] == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Failed to update price'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+      await _fetchInventory(showLoader: false);
     }
   }
 
@@ -327,6 +357,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
         },
       ),
     );
+    emailController.dispose();
   }
 
   Future<void> _logout() async {
@@ -386,50 +417,55 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
           children: [
             // Top Bar
             Padding(
-              padding: const EdgeInsets.fromLTRB(34, 20, 34, 18),
-              child: Row(
-                children: [
-                  InkWell(
-                    onTap: _logout,
-                    child: const Row(
-                      children: [
-                        Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
-                        SizedBox(width: 4),
-                        Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 48),
-                  TextButton(
-                    onPressed: () => Navigator.pushNamed(context, '/designer'),
-                    child: const Text(
-                      'Designs',
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 1.8,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xff74756f),
+              padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 820;
+                  final brandAndNav = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () {},
+                        child: const Row(
+                          children: [
+                            Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
+                            SizedBox(width: 4),
+                            Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 20),
-                  TextButton(
-                    onPressed: () {},
-                    child: const Text(
-                      'INVENTORY',
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 1.8,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xff171817),
-                        decoration: TextDecoration.underline,
-                        decorationThickness: 2,
+                      const SizedBox(width: 24),
+                      TextButton(
+                        onPressed: () => Navigator.pushNamed(context, '/designer'),
+                        child: const Text(
+                          'Designs',
+                          style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 1.8,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xff74756f),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  const Spacer(),
-                  SizedBox(
-                    width: 230,
+                      const SizedBox(width: 12),
+                      TextButton(
+                        onPressed: () {},
+                        child: const Text(
+                          'INVENTORY',
+                          style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 1.8,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xff171817),
+                            decoration: TextDecoration.underline,
+                            decorationThickness: 2,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                  final searchBox = SizedBox(
+                    width: narrow ? double.infinity : 230,
                     height: 42,
                     child: TextField(
                       onChanged: (val) => setState(() => _searchQuery = val),
@@ -442,24 +478,57 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
                         isDense: true,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 22),
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: const Color(0xffd9ee57),
-                    child: Text(
-                      initials.isEmpty ? 'DS' : initials,
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black),
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Text(_userName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  IconButton(
-                    icon: const Icon(Icons.logout, size: 18),
-                    tooltip: 'Logout',
-                    onPressed: _logout,
-                  ),
-                ],
+                  );
+                  final userRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: const Color(0xffd9ee57),
+                        child: Text(
+                          initials.isEmpty ? 'DS' : initials,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          _userName,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.logout, size: 18),
+                        tooltip: 'Logout',
+                        onPressed: _logout,
+                      ),
+                    ],
+                  );
+
+                  if (narrow) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [brandAndNav, userRow],
+                        ),
+                        const SizedBox(height: 12),
+                        searchBox,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      brandAndNav,
+                      const Spacer(),
+                      searchBox,
+                      const SizedBox(width: 22),
+                      userRow,
+                    ],
+                  );
+                },
               ),
             ),
             const Divider(height: 1),
@@ -692,7 +761,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
                                             children: [
                                               IconButton(
                                                 icon: const Icon(Icons.remove_circle_outline, size: 18),
-                                                onPressed: () => _updateStock(item['_id'], 'reduce', 5),
+                                                onPressed: _updatingIds.contains(item['_id']) ? null : () => _updateStock(item['_id'], 'reduce', 5),
                                                 tooltip: 'Reduce stock (-5)',
                                               ),
                                               Text(
@@ -701,7 +770,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.add_circle_outline, size: 18),
-                                                onPressed: () => _updateStock(item['_id'], 'add', 5),
+                                                onPressed: _updatingIds.contains(item['_id']) ? null : () => _updateStock(item['_id'], 'add', 5),
                                                 tooltip: 'Add stock (+5)',
                                               ),
                                             ],
@@ -733,7 +802,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                                       child: Text(
-                                        '₹${((item['stockQuantity'] as num) * (item['unitPrice'] as num)).toStringAsFixed(0)}',
+                                        '₹${(((item['stockQuantity'] as num?) ?? 0) * ((item['unitPrice'] as num?) ?? 0)).toStringAsFixed(0)}',
                                         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Color(0xff171817)),
                                       ),
                                     ),

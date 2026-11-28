@@ -1,3 +1,4 @@
+process.env.NODE_ENV = 'test';
 require('dotenv').config({ path: __dirname + '/../.env' });
 const express = require('express');
 const cors = require('cors');
@@ -60,13 +61,9 @@ async function runDesignTests() {
   console.log('LA FABRICA DESIGN & INVENTORY FLOW TEST');
   console.log('====================================');
 
-  let uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/test';
-  const localUri = 'mongodb://127.0.0.1:27017/test';
-  try {
-    await mongoose.connect(uri, { serverSelectionTimeoutMS: 4000 });
-  } catch (_) {
-    await mongoose.connect(localUri, { serverSelectionTimeoutMS: 4000 });
-  }
+  const uri = process.env.MONGO_URI_TEST;
+  require('./_guard')(uri);
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
 
   server = app.listen(0);
   const port = server.address().port;
@@ -123,13 +120,17 @@ async function runDesignTests() {
   console.log('\n====================================');
   console.log('DESIGN & INVENTORY FLOW TEST: PASS');
   console.log('====================================');
-
-  server.close();
-  await mongoose.disconnect();
 }
 
-runDesignTests().catch((err) => {
-  console.error('✗ Test failed:', err);
-  if (server) server.close();
-  process.exit(1);
-});
+runDesignTests()
+  .catch((err) => {
+    console.error('✗ Test failed:', err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (server) server.close();
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.db.dropDatabase().catch(() => {});
+      await mongoose.disconnect().catch(() => {});
+    }
+  });

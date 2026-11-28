@@ -8,6 +8,7 @@ const designSchema = new mongoose.Schema({
         enum: ['tshirt', 'hoodie', 'sweatshirt', 'tank', 'polo'], 
         default: 'tshirt' 
     },
+    apparelColor: { type: String, default: '' },
     previewImage: { type: String, default: '' },
     designData: { type: String, default: '{}' },
     linkedInventory: { type: mongoose.Schema.Types.ObjectId, ref: 'Inventory' }

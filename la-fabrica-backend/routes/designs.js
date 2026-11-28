@@ -6,6 +6,19 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+const MAX_QTY = 1000000;
+const MAX_PRICE = 10000000;
+
+function extractApparelColor(designData) {
+    if (typeof designData !== 'string' || !designData) return '';
+    try {
+        const parsed = JSON.parse(designData);
+        return typeof parsed?.apparelColor === 'string' ? parsed.apparelColor : '';
+    } catch (_) {
+        return '';
+    }
+}
+
 router.use(protect);
 router.use(authorize('designer'));
 
@@ -66,15 +79,15 @@ function validateDesignPayload(body, isCreate = false) {
 
     if (initialStock !== undefined) {
         const stockNum = Number(initialStock);
-        if (!Number.isInteger(stockNum) || stockNum < 0) {
-            return 'initialStock must be a non-negative integer';
+        if (!Number.isInteger(stockNum) || stockNum < 0 || stockNum > MAX_QTY) {
+            return `initialStock must be an integer between 0 and ${MAX_QTY}`;
         }
     }
 
     if (unitPrice !== undefined) {
         const priceNum = Number(unitPrice);
-        if (!Number.isFinite(priceNum) || priceNum < 0) {
-            return 'unitPrice must be a non-negative finite number';
+        if (!Number.isFinite(priceNum) || priceNum < 0 || priceNum > MAX_PRICE) {
+            return `unitPrice must be a finite number between 0 and ${MAX_PRICE}`;
         }
     }
 
@@ -84,7 +97,14 @@ function validateDesignPayload(body, isCreate = false) {
 // GET all designs owned by logged-in designer
 router.get('/', async (req, res) => {
     try {
-        const designs = await Design.find({ designerId: req.user._id }).sort({ updatedAt: -1 });
+        const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+        const skip = Math.max(Number(req.query.skip) || 0, 0);
+        const designs = await Design.find({ designerId: req.user._id })
+            .select('name apparelType apparelColor updatedAt linkedInventory')
+            .sort({ updatedAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean();
         res.json(designs);
     } catch (error) {
         console.error("FETCH DESIGNS ERROR:", error);
@@ -130,6 +150,7 @@ router.post('/', async (req, res) => {
             designerId: req.user._id,
             name: name.trim(),
             apparelType: type,
+            apparelColor: extractApparelColor(designData),
             previewImage,
             designData
         }], sessionOpt);
@@ -221,7 +242,10 @@ router.put('/:id', async (req, res) => {
         if (req.body.name) design.name = req.body.name.trim();
         if (req.body.apparelType) design.apparelType = req.body.apparelType;
         if (req.body.previewImage !== undefined) design.previewImage = req.body.previewImage;
-        if (req.body.designData !== undefined) design.designData = req.body.designData;
+        if (req.body.designData !== undefined) {
+            design.designData = req.body.designData;
+            design.apparelColor = extractApparelColor(req.body.designData);
+        }
 
         const updatedDesign = await design.save();
         res.json(updatedDesign);

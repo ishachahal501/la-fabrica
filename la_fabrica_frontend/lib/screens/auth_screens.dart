@@ -141,7 +141,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         border: Border.all(color: const Color(0xffe2e0d8)),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.04),
+                            color: Colors.black.withValues(alpha: 0.04),
                             blurRadius: 20,
                             offset: const Offset(0, 10),
                           )

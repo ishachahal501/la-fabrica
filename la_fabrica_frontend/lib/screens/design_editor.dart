@@ -53,6 +53,17 @@ class _DesignEditorState extends State<DesignEditor> {
   // Undo / Redo stacks
   final List<_EditorHistoryState> _undoStack = [];
   final List<_EditorHistoryState> _redoStack = [];
+  bool _gestureOpen = false;
+
+  void _beginGesture() {
+    if (_gestureOpen) return;
+    _gestureOpen = true;
+    _pushHistory();
+  }
+
+  void _endGesture() {
+    _gestureOpen = false;
+  }
 
   @override
   void initState() {
@@ -364,9 +375,24 @@ class _DesignEditorState extends State<DesignEditor> {
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
+    final focusedWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusedWidget is EditableText) {
+      return KeyEventResult.ignored;
+    }
+
     final isCtrlOrCmd = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (!isCtrlOrCmd && event.logicalKey == LogicalKeyboardKey.keyF) {
+      setState(() => _studioMode = !_studioMode);
+      return KeyEventResult.handled;
+    } else if (!isCtrlOrCmd &&
+        (event.character == '?' ||
+            (isShift && event.logicalKey == LogicalKeyboardKey.slash))) {
+      _showShortcutsDialog();
+      return KeyEventResult.handled;
+    }
 
     if (isCtrlOrCmd && event.logicalKey == LogicalKeyboardKey.keyZ) {
       if (isShift) {
@@ -422,7 +448,10 @@ class _DesignEditorState extends State<DesignEditor> {
   Future<void> _saveDesign() async {
     if (widget.project.id == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Design saved locally.')),
+        SnackBar(
+          content: const Text('Cannot save: design was not created on the server.'),
+          backgroundColor: Colors.red.shade700,
+        ),
       );
       return;
     }
@@ -439,6 +468,19 @@ class _DesignEditorState extends State<DesignEditor> {
       'elements': _elements.map((e) => e.toJson()).toList(),
     };
     final String designDataJson = jsonEncode(dataMap);
+
+    if (designDataJson.length > 2 * 1024 * 1024) {
+      setState(() => _isSaving = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Design payload exceeds 2 MB limit. Remove or compress large images before saving.'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+      return;
+    }
 
     final res = await _apiService.updateDesign(
       widget.project.id!,
@@ -479,14 +521,14 @@ class _DesignEditorState extends State<DesignEditor> {
     try {
       // 1. Capture Commercial Print file (Transparent background, pure artwork)
       setState(() => _isTransparentExportMode = true);
-      await Future.delayed(const Duration(milliseconds: 60));
+      await WidgetsBinding.instance.endOfFrame;
       final boundary =
           _canvasKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (boundary == null) {
         throw Exception('Canvas render boundary unavailable');
       }
 
-      final ui.Image printImage = await boundary.toImage(pixelRatio: 4.0); // 300 DPI
+      final ui.Image printImage = await boundary.toImage(pixelRatio: 4.0);
       final ByteData? printByteData =
           await printImage.toByteData(format: ui.ImageByteFormat.png);
       if (printByteData == null) throw Exception('Failed to generate Print PNG');
@@ -494,7 +536,7 @@ class _DesignEditorState extends State<DesignEditor> {
 
       // 2. Capture E-Commerce Mockup (With garment vector and styling)
       setState(() => _isTransparentExportMode = false);
-      await Future.delayed(const Duration(milliseconds: 60));
+      await WidgetsBinding.instance.endOfFrame;
       final ui.Image mockupImage = await boundary.toImage(pixelRatio: 2.5);
       final ByteData? mockupByteData =
           await mockupImage.toByteData(format: ui.ImageByteFormat.png);
@@ -683,9 +725,42 @@ class _DesignEditorState extends State<DesignEditor> {
     );
   }
 
+  Future<bool> _confirmLeaveIfDirty() async {
+    if (!_isDirty) return true;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unsaved Studio Changes'),
+        content: const Text(
+          'You have unsaved changes in your artwork or colorways. Leave anyway?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Stay'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Leave'),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Focus(
+    return PopScope(
+      canPop: !_isDirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final navigator = Navigator.of(context);
+        if (await _confirmLeaveIfDirty() && mounted) {
+          navigator.pop();
+        }
+      },
+      child: Focus(
       focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: _handleKey,
@@ -753,8 +828,8 @@ class _DesignEditorState extends State<DesignEditor> {
                       )
                     : Row(
                         children: [
-                          // LEFT TOOLS NAVIGATION (Hidden in distraction-free studio mode)
-                          if (!_studioMode) ...[
+                          // LEFT TOOLS NAVIGATION (Hidden in distraction-free studio mode or narrow screens)
+                          if (!_studioMode && MediaQuery.sizeOf(context).width >= 1100) ...[
                             _ToolsSidebar(
                               activeTab: _activeTab,
                               onTabChanged: (tab) => setState(() => _activeTab = tab),
@@ -797,9 +872,11 @@ class _DesignEditorState extends State<DesignEditor> {
                                       ),
                                     // Studio Canvas Center
                                     Center(
-                                      child: Transform.scale(
-                                        scale: _zoomLevel,
-                                        child: RepaintBoundary(
+                                      child: FittedBox(
+                                        fit: BoxFit.contain,
+                                        child: Transform.scale(
+                                          scale: _zoomLevel,
+                                          child: RepaintBoundary(
                                           key: _canvasKey,
                                           child: Container(
                                             width: 540,
@@ -853,40 +930,42 @@ class _DesignEditorState extends State<DesignEditor> {
                                                     children: _elements.map((elem) {
                                                       final isSel =
                                                           elem.id == _selectedElementId;
-                                                      return _InteractiveElement(
-                                                        key: ValueKey(elem.id),
-                                                        element: elem,
-                                                        isSelected: isSel,
-                                                        onSelect: () {
-                                                          _focusNode.requestFocus();
-                                                          setState(() =>
-                                                              _selectedElementId = elem.id);
-                                                        },
-                                                        onUpdate: () {
-                                                          _pushHistory();
-                                                          // Snapping calculation
-                                                          final centerElemX = elem.x +
-                                                              (elem.width * elem.scale) / 2;
-                                                          final centerElemY = elem.y +
-                                                              (elem.height * elem.scale) / 2;
-
-                                                          bool snapX = false;
-                                                          bool snapY = false;
-                                                          if ((centerElemX - 130.0).abs() < 6.0) {
-                                                            elem.x = 130.0 -
+                                                        return _InteractiveElement(
+                                                          key: ValueKey(elem.id),
+                                                          element: elem,
+                                                          isSelected: isSel,
+                                                          onSelect: () {
+                                                            _focusNode.requestFocus();
+                                                            setState(() =>
+                                                                _selectedElementId = elem.id);
+                                                          },
+                                                          onBegin: _beginGesture,
+                                                          onEnd: _endGesture,
+                                                          onUpdate: () {
+                                                            // Snapping calculation
+                                                            final centerElemX = elem.x +
                                                                 (elem.width * elem.scale) / 2;
-                                                            snapX = true;
-                                                          }
-                                                          if ((centerElemY - 150.0).abs() < 6.0) {
-                                                            elem.y = 150.0 -
+                                                            final centerElemY = elem.y +
                                                                 (elem.height * elem.scale) / 2;
-                                                            snapY = true;
-                                                          }
-                                                          setState(() {
-                                                            _snapActiveX = snapX;
-                                                            _snapActiveY = snapY;
-                                                          });
-                                                        },
+
+                                                            bool snapX = false;
+                                                            bool snapY = false;
+                                                            if ((centerElemX - 130.0).abs() < 6.0) {
+                                                              elem.x = 130.0 -
+                                                                  (elem.width * elem.scale) / 2;
+                                                              snapX = true;
+                                                            }
+                                                            if ((centerElemY - 150.0).abs() < 6.0) {
+                                                              elem.y = 150.0 -
+                                                                  (elem.height * elem.scale) / 2;
+                                                              snapY = true;
+                                                            }
+                                                            setState(() {
+                                                              _isDirty = true;
+                                                              _snapActiveX = snapX;
+                                                              _snapActiveY = snapY;
+                                                            });
+                                                          },
                                                         onPanEnd: () {
                                                           setState(() {
                                                             _snapActiveX = false;
@@ -924,6 +1003,122 @@ class _DesignEditorState extends State<DesignEditor> {
                                         ),
                                       ),
                                     ),
+                                    ),
+                                    // NARROW-SCREEN SHEET TRIGGERS
+                                    if (!_studioMode && MediaQuery.sizeOf(context).width < 1100)
+                                      Positioned(
+                                        bottom: 18,
+                                        left: 18,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            FloatingActionButton.small(
+                                              heroTag: 'tools_sheet',
+                                              backgroundColor: const Color(0xffd9ee57),
+                                              foregroundColor: Colors.black,
+                                              tooltip: 'Tools',
+                                              onPressed: () => showModalBottomSheet<void>(
+                                                context: context,
+                                                isScrollControlled: true,
+                                                builder: (_) => SizedBox(
+                                                  height: 420,
+                                                  child: StatefulBuilder(
+                                                    builder: (ctx, setSheetState) => Row(
+                                                      children: [
+                                                        _ToolsSidebar(
+                                                          activeTab: _activeTab,
+                                                          onTabChanged: (tab) {
+                                                            setState(() => _activeTab = tab);
+                                                            setSheetState(() {});
+                                                          },
+                                                        ),
+                                                        Expanded(
+                                                          child: _ToolDrawer(
+                                                            activeTab: _activeTab,
+                                                            apparelColor: _apparelColor,
+                                                            elements: _elements,
+                                                            selectedId: _selectedElementId,
+                                                            onAddText: (txt) {
+                                                              _addElement(ElementType.text, content: txt);
+                                                              Navigator.pop(ctx);
+                                                            },
+                                                            onAddShape: (shape) {
+                                                              _addElement(ElementType.shape, shape: shape);
+                                                              Navigator.pop(ctx);
+                                                            },
+                                                            onUploadImage: _uploadImage,
+                                                            onSelectColor: (c) {
+                                                              _pushHistory();
+                                                              setState(() => _apparelColor = c);
+                                                              setSheetState(() {});
+                                                            },
+                                                            onSelectElement: (id) {
+                                                              setState(() => _selectedElementId = id);
+                                                              setSheetState(() {});
+                                                            },
+                                                            onMoveLayer: _moveLayer,
+                                                            onDeleteElement: _deleteElement,
+                                                            onAlign: _alignElement,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              child: const Icon(Icons.tune, size: 18),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            FloatingActionButton.small(
+                                              heroTag: 'props_sheet',
+                                              backgroundColor: Colors.white,
+                                              foregroundColor: Colors.black,
+                                              tooltip: 'Properties',
+                                              onPressed: () => showModalBottomSheet<void>(
+                                                context: context,
+                                                isScrollControlled: true,
+                                                builder: (_) => SizedBox(
+                                                  height: 440,
+                                                  child: _PropertiesPanel(
+                                                    selectedElement: _selectedElement,
+                                                    apparelType: _apparelType,
+                                                    apparelColor: _apparelColor,
+                                                    onBegin: _beginGesture,
+                                                    onEnd: _endGesture,
+                                                    onApparelTypeChanged: (type) {
+                                                      _pushHistory();
+                                                      setState(() => _apparelType = type);
+                                                    },
+                                                    onApparelColorChanged: (c) {
+                                                      _pushHistory();
+                                                      setState(() => _apparelColor = c);
+                                                    },
+                                                    onElementChanged: () => setState(() => _isDirty = true),
+                                                    onDelete: () {
+                                                      if (_selectedElementId != null) {
+                                                        _deleteElement(_selectedElementId!);
+                                                      }
+                                                    },
+                                                    onMoveForward: () {
+                                                      if (_selectedElementId != null) {
+                                                        _moveLayer(_selectedElementId!, true);
+                                                      }
+                                                    },
+                                                    onMoveBackward: () {
+                                                      if (_selectedElementId != null) {
+                                                        _moveLayer(_selectedElementId!, false);
+                                                      }
+                                                    },
+                                                    onAlign: _alignElement,
+                                                    onDuplicate: _duplicateSelected,
+                                                  ),
+                                                ),
+                                              ),
+                                              child: const Icon(Icons.tune_outlined, size: 18),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     // FLOATING STUDIO CONTROLS (ZOOM, GUIDES, GRID)
                                     Positioned(
                                       bottom: 18,
@@ -969,11 +1164,13 @@ class _DesignEditorState extends State<DesignEditor> {
                             ),
                           ),
                           // RIGHT PROPERTIES INSPECTOR (Hidden in distraction-free studio mode)
-                          if (!_studioMode)
+                          if (!_studioMode && MediaQuery.sizeOf(context).width >= 1100)
                             _PropertiesPanel(
                               selectedElement: _selectedElement,
                               apparelType: _apparelType,
                               apparelColor: _apparelColor,
+                              onBegin: _beginGesture,
+                              onEnd: _endGesture,
                               onApparelTypeChanged: (type) {
                                 _pushHistory();
                                 setState(() => _apparelType = type);
@@ -983,8 +1180,7 @@ class _DesignEditorState extends State<DesignEditor> {
                                 setState(() => _apparelColor = c);
                               },
                               onElementChanged: () {
-                                _pushHistory();
-                                setState(() {});
+                                setState(() => _isDirty = true);
                               },
                               onDelete: () {
                                 if (_selectedElementId != null) {
@@ -1011,6 +1207,7 @@ class _DesignEditorState extends State<DesignEditor> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -1018,7 +1215,7 @@ class _DesignEditorState extends State<DesignEditor> {
     final nameController = TextEditingController();
     Color selectedColor = const Color(0xff2d4059);
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -1128,7 +1325,7 @@ class _DesignEditorState extends State<DesignEditor> {
           );
         },
       ),
-    );
+    ).whenComplete(nameController.dispose);
   }
 }
 
@@ -1890,6 +2087,8 @@ class _InteractiveElement extends StatefulWidget {
     required this.element,
     required this.isSelected,
     required this.onSelect,
+    required this.onBegin,
+    required this.onEnd,
     required this.onUpdate,
     required this.onPanEnd,
     required this.onDelete,
@@ -1900,6 +2099,8 @@ class _InteractiveElement extends StatefulWidget {
   final DesignElement element;
   final bool isSelected;
   final VoidCallback onSelect;
+  final VoidCallback onBegin;
+  final VoidCallback onEnd;
   final VoidCallback onUpdate;
   final VoidCallback onPanEnd;
   final VoidCallback onDelete;
@@ -1916,10 +2117,11 @@ class _InteractiveElementState extends State<_InteractiveElement> {
     final elem = widget.element;
 
     return Positioned(
-      left: elem.x,
-      top: elem.y,
+      left: elem.x - 12,
+      top: elem.y - 34,
       child: GestureDetector(
         onTap: widget.onSelect,
+        onPanStart: (_) => widget.onBegin(),
         onPanUpdate: (details) {
           setState(() {
             elem.x += details.delta.dx;
@@ -1927,7 +2129,10 @@ class _InteractiveElementState extends State<_InteractiveElement> {
           });
           widget.onUpdate();
         },
-        onPanEnd: (_) => widget.onPanEnd(),
+        onPanEnd: (_) {
+          widget.onEnd();
+          widget.onPanEnd();
+        },
         child: Transform.rotate(
           angle: elem.rotation * math.pi / 180,
           child: Transform.scale(
@@ -1935,27 +2140,31 @@ class _InteractiveElementState extends State<_InteractiveElement> {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: widget.isSelected
-                          ? const Color(0xffd9ee57)
-                          : Colors.transparent,
-                      width: 1.8,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 34, 12, 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: widget.isSelected
+                            ? const Color(0xffd9ee57)
+                            : Colors.transparent,
+                        width: 1.8,
+                      ),
                     ),
+                    child: _buildBody(elem),
                   ),
-                  child: _buildBody(elem),
                 ),
                 // Studio Selection Handles (4 corners + top rotation stem)
                 if (widget.isSelected) ...[
                   // Top rotation stalk with angle badge
                   Positioned(
-                    top: -26,
+                    top: 0,
                     left: 0,
                     right: 0,
                     child: Center(
                       child: GestureDetector(
+                        onPanStart: (_) => widget.onBegin(),
                         onPanUpdate: (details) {
                           setState(() {
                             elem.rotation = (elem.rotation + details.delta.dx * 1.5)
@@ -1963,41 +2172,57 @@ class _InteractiveElementState extends State<_InteractiveElement> {
                           });
                           widget.onUpdate();
                         },
-                        child: Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: const BoxDecoration(
-                            color: Colors.black,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(color: Colors.black38, blurRadius: 4),
-                            ],
+                        onPanEnd: (_) {
+                          widget.onEnd();
+                          widget.onPanEnd();
+                        },
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: const BoxDecoration(
+                                color: Colors.black,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(color: Colors.black38, blurRadius: 4),
+                                ],
+                              ),
+                              child: const Icon(Icons.rotate_right,
+                                  size: 13, color: Color(0xffd9ee57)),
+                            ),
                           ),
-                          child: const Icon(Icons.rotate_right,
-                              size: 13, color: Color(0xffd9ee57)),
                         ),
                       ),
                     ),
                   ),
                   // Bottom-right scale handle
                   Positioned(
-                    right: -7,
-                    bottom: -7,
+                    right: 0,
+                    bottom: 0,
                     child: GestureDetector(
+                      onPanStart: (_) => widget.onBegin(),
                       onPanUpdate: (details) {
                         setState(() {
                           elem.scale = (elem.scale + details.delta.dx * 0.012)
                               .clamp(0.3, 3.8);
                         });
                         widget.onUpdate();
+                      },
+                      onPanEnd: (_) {
+                        widget.onEnd();
+                        widget.onPanEnd();
                       },
                       child: _handlePoint(),
                     ),
                   ),
                   // Top-left scale handle
                   Positioned(
-                    left: -7,
-                    top: -7,
+                    left: 0,
+                    top: 22,
                     child: GestureDetector(
+                      onPanStart: (_) => widget.onBegin(),
                       onPanUpdate: (details) {
                         setState(() {
                           elem.scale = (elem.scale - details.delta.dx * 0.012)
@@ -2005,14 +2230,19 @@ class _InteractiveElementState extends State<_InteractiveElement> {
                         });
                         widget.onUpdate();
                       },
+                      onPanEnd: (_) {
+                        widget.onEnd();
+                        widget.onPanEnd();
+                      },
                       child: _handlePoint(),
                     ),
                   ),
                   // Top-right scale handle
                   Positioned(
-                    right: -7,
-                    top: -7,
+                    right: 0,
+                    top: 22,
                     child: GestureDetector(
+                      onPanStart: (_) => widget.onBegin(),
                       onPanUpdate: (details) {
                         setState(() {
                           elem.scale = (elem.scale + details.delta.dx * 0.012)
@@ -2020,20 +2250,29 @@ class _InteractiveElementState extends State<_InteractiveElement> {
                         });
                         widget.onUpdate();
                       },
+                      onPanEnd: (_) {
+                        widget.onEnd();
+                        widget.onPanEnd();
+                      },
                       child: _handlePoint(),
                     ),
                   ),
                   // Bottom-left scale handle
                   Positioned(
-                    left: -7,
-                    bottom: -7,
+                    left: 0,
+                    bottom: 0,
                     child: GestureDetector(
+                      onPanStart: (_) => widget.onBegin(),
                       onPanUpdate: (details) {
                         setState(() {
                           elem.scale = (elem.scale - details.delta.dx * 0.012)
                               .clamp(0.3, 3.8);
                         });
                         widget.onUpdate();
+                      },
+                      onPanEnd: (_) {
+                        widget.onEnd();
+                        widget.onPanEnd();
                       },
                       child: _handlePoint(),
                     ),
@@ -2048,13 +2287,19 @@ class _InteractiveElementState extends State<_InteractiveElement> {
   }
 
   Widget _handlePoint() {
-    return Container(
-      width: 14,
-      height: 14,
-      decoration: BoxDecoration(
-        color: const Color(0xffd9ee57),
-        border: Border.all(color: Colors.black, width: 1.5),
-        shape: BoxShape.rectangle,
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: Center(
+        child: Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: const Color(0xffd9ee57),
+            border: Border.all(color: Colors.black, width: 1.5),
+            shape: BoxShape.rectangle,
+          ),
+        ),
       ),
     );
   }
@@ -2125,6 +2370,8 @@ class _PropertiesPanel extends StatelessWidget {
     required this.selectedElement,
     required this.apparelType,
     required this.apparelColor,
+    required this.onBegin,
+    required this.onEnd,
     required this.onApparelTypeChanged,
     required this.onApparelColorChanged,
     required this.onElementChanged,
@@ -2138,6 +2385,8 @@ class _PropertiesPanel extends StatelessWidget {
   final DesignElement? selectedElement;
   final ApparelType apparelType;
   final Color apparelColor;
+  final VoidCallback onBegin;
+  final VoidCallback onEnd;
   final ValueChanged<ApparelType> onApparelTypeChanged;
   final ValueChanged<Color> onApparelColorChanged;
   final VoidCallback onElementChanged;
@@ -2203,10 +2452,10 @@ class _PropertiesPanel extends StatelessWidget {
                   Text('Print Area: 260 × 300 px (12" × 14")',
                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                   SizedBox(height: 4),
-                  Text('Resolution: 300 DPI Export Ready',
+                  Text('Resolution: 4x PNG Export (1040 × 1200 px)',
                       style: TextStyle(fontSize: 11, color: Colors.black54)),
                   SizedBox(height: 4),
-                  Text('Color Engine: CMYK Emulation PNG',
+                  Text('Color Profile: Standard sRGB PNG',
                       style: TextStyle(fontSize: 11, color: Colors.black54)),
                 ],
               ),
@@ -2219,8 +2468,12 @@ class _PropertiesPanel extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               TextFormField(
+                key: ValueKey(selectedElement!.id),
                 initialValue: selectedElement!.content,
                 maxLines: 2,
+                onTap: onBegin,
+                onTapOutside: (_) => onEnd(),
+                onFieldSubmitted: (_) => onEnd(),
                 onChanged: (val) {
                   selectedElement!.content = val;
                   onElementChanged();
@@ -2414,11 +2667,12 @@ class _PropertiesPanel extends StatelessWidget {
           ],
         ),
         Slider(
-          value: value.clamp(min, max),
+          value: value.clamp(min, max).toDouble(),
           min: min,
           max: max,
-          activeColor: Colors.black,
+          onChangeStart: (_) => onBegin(),
           onChanged: onChanged,
+          onChangeEnd: (_) => onEnd(),
         ),
       ],
     );
@@ -2600,10 +2854,9 @@ class _ExportStudioModalState extends State<_ExportStudioModal> {
               ),
               const SizedBox(height: 10),
               _specItem('Format', 'High-Res PNG (Alpha Transparency)'),
-              _specItem('DPI Preset', '300 DPI Production Master (4x Canvas Buffer)'),
-              _specItem('Print Dimensions', '12" × 14" (3600 × 4200 px equivalent)'),
+              _specItem('Resolution', '1040 × 1200 px print area (~87 DPI at 12" × 14")'),
               _specItem('Garment Background', 'Completely Transparent (Artwork Only)'),
-              _specItem('Color Profile', 'sRGB CMYK-Calibrated Emulation'),
+              _specItem('Color Profile', 'Standard sRGB PNG'),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(10),
@@ -2612,7 +2865,7 @@ class _ExportStudioModalState extends State<_ExportStudioModal> {
                   border: Border.all(color: Colors.white12),
                 ),
                 child: const Text(
-                  '✓ Isolates artwork cleanly from garment mockup for automated send-to-print queues.',
+                  '✓ Isolates artwork cleanly from the garment mockup for print preparation.',
                   style: TextStyle(color: Colors.white70, fontSize: 11),
                 ),
               ),
@@ -2657,7 +2910,7 @@ class _ExportStudioModalState extends State<_ExportStudioModal> {
               _specItem('Active Colorway', '${widget.activeColorway.name} (${widget.activeColorway.color.toARGB32().toRadixString(16).substring(2).toUpperCase()})'),
               _specItem('Included Variations', '${widget.colorways.length} Colorways Defined'),
               _specItem('Visual Details', 'Neck stitch, collar ribbing, drop shadow'),
-              _specItem('Usage', 'Shopify, Lookbooks, Line Sheets, Instagram Drops'),
+              _specItem('Usage', 'Lookbooks, Line Sheets, Catalog Previews'),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(10),
@@ -2707,13 +2960,18 @@ class _ExportStudioModalState extends State<_ExportStudioModal> {
           const Text('Element Breakdown:',
               style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          ...widget.elements.map((e) => Padding(
-                padding: const EdgeInsets.only(left: 8, bottom: 4),
-                child: Text(
-                  '• [${e.type.name.toUpperCase()}] "${e.content}" (Font: ${e.fontSize.round()}px, Color: #${e.color.toARGB32().toRadixString(16).substring(2).toUpperCase()}, X: ${e.x.round()}, Y: ${e.y.round()})',
-                  style: const TextStyle(color: Colors.white60, fontSize: 10, fontFamily: 'monospace'),
-                ),
-              )),
+          ...widget.elements.map((e) {
+            final details = e.type == ElementType.text
+                ? '"${e.content}" (Font: ${e.fontSize.round()}px, Color: #${e.color.toARGB32().toRadixString(16).substring(2).toUpperCase()}, X: ${e.x.round()}, Y: ${e.y.round()})'
+                : '${e.type == ElementType.shape ? e.shapeType.name : e.type.name} (X: ${e.x.round()}, Y: ${e.y.round()}, Scale: ${(e.scale * 100).round()}%)';
+            return Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 4),
+              child: Text(
+                '• [${e.type.name.toUpperCase()}] $details',
+                style: const TextStyle(color: Colors.white60, fontSize: 10, fontFamily: 'monospace'),
+              ),
+            );
+          }),
         ],
       ),
     );
@@ -2740,24 +2998,43 @@ class _ExportStudioModalState extends State<_ExportStudioModal> {
   }
 
   void _handleDownload() {
-    final cleanName = widget.projectName.toLowerCase().replaceAll(' ', '_');
+    final cleanName = widget.projectName
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final baseName = cleanName.isEmpty ? 'design' : cleanName;
     if (_selectedTab == 0) {
-      final filename = '${cleanName}_commercial_artwork_300dpi.png';
+      final filename = '${baseName}_print_artwork.png';
       if (kIsWeb) {
         FilePickerHelper.downloadPngWeb(widget.printArtworkBytes, filename);
       }
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Downloaded Commercial Print PNG: $filename')),
+        SnackBar(
+          content: Text(
+            kIsWeb
+                ? 'Downloaded Commercial Print PNG: $filename'
+                : 'Download not supported on this platform',
+          ),
+        ),
       );
     } else if (_selectedTab == 1) {
-      final filename = '${cleanName}_${widget.activeColorway.name.toLowerCase().replaceAll(' ', '_')}_mockup.png';
+      final cleanColorway = widget.activeColorway.name
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9_-]+'), '_');
+      final filename = '${baseName}_${cleanColorway}_mockup.png';
       if (kIsWeb) {
         FilePickerHelper.downloadPngWeb(widget.mockupBytes, filename);
       }
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Downloaded E-Commerce Visual Mockup: $filename')),
+        SnackBar(
+          content: Text(
+            kIsWeb
+                ? 'Downloaded E-Commerce Visual Mockup: $filename'
+                : 'Download not supported on this platform',
+          ),
+        ),
       );
     } else {
       // Tech pack copy
@@ -2769,9 +3046,8 @@ Design: ${widget.projectName}
 Garment Silhouette: ${widget.apparelType.label}
 Primary Colorway: ${widget.activeColorway.name} (#${widget.activeColorway.color.toARGB32().toRadixString(16).substring(2).toUpperCase()})
 All Colorways: ${widget.colorways.map((c) => "${c.name} (#${c.color.toARGB32().toRadixString(16).substring(2).toUpperCase()})").join(', ')}
-Print Placement: Center Chest (130mm from collar)
 Layers (${widget.elements.length}):
-${widget.elements.map((e) => "- [${e.type.name}] ${e.content} (Size: ${e.fontSize.round()}px, Color: #${e.color.toARGB32().toRadixString(16).substring(2).toUpperCase()}, X: ${e.x.round()}, Y: ${e.y.round()})").join('\n')}
+${widget.elements.map((e) => e.type == ElementType.text ? '- [text] "${e.content}" (Font: ${e.fontSize.round()}px, Color: #${e.color.toARGB32().toRadixString(16).substring(2).toUpperCase()}, X: ${e.x.round()}, Y: ${e.y.round()})' : '- [${e.type.name}] ${e.type == ElementType.shape ? e.shapeType.name : e.type.name} (X: ${e.x.round()}, Y: ${e.y.round()}, Scale: ${(e.scale * 100).round()}%)').join('\n')}
 ==================================================
 Generated on ${DateTime.now().toIso8601String()}
 ''';

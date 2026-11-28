@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
 
 const userSchema = new mongoose.Schema({
     name: { type: String, required: true },
@@ -9,20 +8,8 @@ const userSchema = new mongoose.Schema({
     assignedDesignerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });
 
-// Hash password into passwordHash before saving
-userSchema.pre('save', async function() {
-    if (!this.isModified('passwordHash')) {
-        return;
-    }
-    
-    // Only hash if plain text password was set into passwordHash
-    if (this.passwordHash && !this.passwordHash.startsWith('$2a$') && !this.passwordHash.startsWith('$2b$')) {
-        const salt = await bcrypt.genSalt(10);
-        this.passwordHash = await bcrypt.hash(this.passwordHash, salt);
-    }
-});
-
 userSchema.methods.matchPassword = async function(enteredPassword) {
+    const bcrypt = require('bcryptjs');
     return await bcrypt.compare(enteredPassword, this.passwordHash);
 };
 

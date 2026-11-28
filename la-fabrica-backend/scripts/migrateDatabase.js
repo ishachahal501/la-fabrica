@@ -12,9 +12,10 @@ function redactUri(uri) {
 }
 
 async function migrateDatabase() {
+  const apply = process.argv.includes('--apply');
   const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/test';
 
-  console.log('Connecting to database for migration...');
+  console.log(`Connecting to database for migration (${apply ? 'APPLY' : 'DRY-RUN'})...`);
   console.log(`Target: ${redactUri(uri)}`);
 
   try {
@@ -27,29 +28,33 @@ async function migrateDatabase() {
     const usersWithOldPassword = await usersCol.find({ password: { $exists: true } }).toArray();
 
     if (usersWithOldPassword.length > 0) {
-      console.log(`Migrating ${usersWithOldPassword.length} user documents from password to passwordHash...`);
-      for (const u of usersWithOldPassword) {
-        if (!u.passwordHash && u.password) {
-          let hashToSet = u.password;
-          const isBcrypt = typeof u.password === 'string' && 
-            (u.password.startsWith('$2a$') || u.password.startsWith('$2b$'));
+      if (!apply) {
+        console.log(`[DRY-RUN] Would migrate ${usersWithOldPassword.length} user documents from password to passwordHash.`);
+      } else {
+        console.log(`Migrating ${usersWithOldPassword.length} user documents from password to passwordHash...`);
+        for (const u of usersWithOldPassword) {
+          if (!u.passwordHash && u.password) {
+            let hashToSet = u.password;
+            const isBcrypt = typeof u.password === 'string' && 
+              (u.password.startsWith('$2a$') || u.password.startsWith('$2b$'));
 
-          if (!isBcrypt) {
-            console.log(`  -> Detected legacy plaintext password for user [${u.email}]. Hashing securely with bcrypt...`);
-            const salt = await bcrypt.genSalt(10);
-            hashToSet = await bcrypt.hash(u.password, salt);
-          }
-
-          await usersCol.updateOne(
-            { _id: u._id },
-            {
-              $set: { passwordHash: hashToSet },
-              $unset: { password: "" }
+            if (!isBcrypt) {
+              console.log(`  -> Detected legacy plaintext password for user [${u.email}]. Hashing securely with bcrypt...`);
+              const salt = await bcrypt.genSalt(12);
+              hashToSet = await bcrypt.hash(u.password, salt);
             }
-          );
+
+            await usersCol.updateOne(
+              { _id: u._id },
+              {
+                $set: { passwordHash: hashToSet },
+                $unset: { password: "" }
+              }
+            );
+          }
         }
+        console.log('✓ Users migration complete.');
       }
-      console.log('✓ Users migration complete.');
     } else {
       console.log('✓ All users already use passwordHash.');
     }
@@ -84,11 +89,15 @@ async function migrateDatabase() {
       return !dId || !userIds.has(dId);
     });
     if (orphanInvs.length > 0) {
-      console.log(`Cleaning up ${orphanInvs.length} orphan inventory records...`);
-      for (const orphan of orphanInvs) {
-        await inventoriesCol.deleteOne({ _id: orphan._id });
+      if (!apply) {
+        console.log(`[DRY-RUN] Would delete ${orphanInvs.length} orphan inventory records. Pass --apply to execute.`);
+      } else {
+        console.log(`Cleaning up ${orphanInvs.length} orphan inventory records...`);
+        for (const orphan of orphanInvs) {
+          await inventoriesCol.deleteOne({ _id: orphan._id });
+        }
+        console.log('✓ Cleaned up orphan inventory records.');
       }
-      console.log('✓ Cleaned up orphan inventory records.');
     }
 
     // 4. Ensure TTL indexes and schema indexes are synchronized

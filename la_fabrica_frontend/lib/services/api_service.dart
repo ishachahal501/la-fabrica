@@ -1,6 +1,18 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+class ApiResult {
+  const ApiResult(this.status, this.body);
+  final int status;
+  final Map<String, dynamic> body;
+
+  bool get ok => status >= 200 && status < 300;
+  String get message =>
+      body['message']?.toString() ?? (ok ? '' : 'Request failed ($status)');
+}
 
 class AuthVerificationResult {
   final bool isAuthenticated;
@@ -17,10 +29,62 @@ class AuthVerificationResult {
 }
 
 class ApiService {
-  static const String baseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: 'http://localhost:5000/api',
-  );
+  static final navigatorKey = GlobalKey<NavigatorState>();
+
+  static const String _env = String.fromEnvironment('API_BASE_URL');
+  static String get baseUrl {
+    if (_env.isNotEmpty) return _env;
+    if (kReleaseMode) {
+      throw StateError(
+        'API_BASE_URL missing: build with --dart-define=API_BASE_URL=https://api.yourdomain.com/api',
+      );
+    }
+    return 'http://localhost:5000/api';
+  }
+
+  Future<void> _clearLocalSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('jwt');
+    await prefs.remove('userId');
+    await prefs.remove('userName');
+    await prefs.remove('userEmail');
+    await prefs.remove('userRole');
+    await prefs.remove('assignedDesignerId');
+  }
+
+  Future<ApiResult> _send(String method, String path, {Object? body}) async {
+    final token = await getToken();
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+    try {
+      final uri = Uri.parse('$baseUrl$path');
+      final res = await (switch (method) {
+        'GET' => http.get(uri, headers: headers),
+        'POST' => http.post(uri, headers: headers, body: json.encode(body)),
+        'PUT' => http.put(uri, headers: headers, body: json.encode(body)),
+        _ => http.delete(uri, headers: headers),
+      }).timeout(const Duration(seconds: 15));
+
+      Map<String, dynamic> parsed = {};
+      try {
+        final decoded = json.decode(res.body);
+        parsed = decoded is Map<String, dynamic> ? decoded : {'data': decoded};
+      } catch (_) {}
+
+      if (res.statusCode == 401 && token != null && token.isNotEmpty) {
+        await _clearLocalSession();
+        navigatorKey.currentState?.pushNamedAndRemoveUntil('/', (_) => false);
+      }
+      return ApiResult(res.statusCode, parsed);
+    } catch (_) {
+      return const ApiResult(
+        0,
+        {'message': 'Cannot reach the server. Check your connection and try again.'},
+      );
+    }
+  }
 
   Future<String?> getToken() async {
     final prefs = await SharedPreferences.getInstance();
@@ -66,16 +130,10 @@ class ApiService {
         await http.post(
           Uri.parse('$baseUrl/auth/logout'),
           headers: {'Authorization': 'Bearer $token'},
-        );
+        ).timeout(const Duration(seconds: 10));
       } catch (_) {}
     }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('jwt');
-    await prefs.remove('userId');
-    await prefs.remove('userName');
-    await prefs.remove('userEmail');
-    await prefs.remove('userRole');
-    await prefs.remove('assignedDesignerId');
+    await _clearLocalSession();
   }
 
   /// Verifies current session against backend, explicitly distinguishing HTTP 401
@@ -109,7 +167,7 @@ class ApiService {
         return const AuthVerificationResult(isAuthenticated: false, isNetworkOrServerError: true);
       }
     } catch (e) {
-      print('verifyCurrentSession error: $e');
+      debugPrint('verifyCurrentSession error: $e');
       return const AuthVerificationResult(isAuthenticated: false, isNetworkOrServerError: true);
     }
     return const AuthVerificationResult(isAuthenticated: false, isNetworkOrServerError: true);
@@ -163,7 +221,7 @@ class ApiService {
         body: json.encode({
           'email': email,
           'password': password,
-          if (expectedRole != null) 'expectedRole': expectedRole,
+          'expectedRole': ?expectedRole,
         }),
       );
       final body = json.decode(response.body);
@@ -174,21 +232,6 @@ class ApiService {
     } catch (e) {
       return {'statusCode': 500, 'message': 'Network connection error. Is backend running?'};
     }
-  }
-
-  Future<List<dynamic>> getDesigners() async {
-    final token = await getToken();
-    try {
-      final headers = <String, String>{};
-      if (token != null && token.isNotEmpty) {
-        headers['Authorization'] = 'Bearer $token';
-      }
-      final response = await http.get(Uri.parse('$baseUrl/auth/designers'), headers: headers);
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-    } catch (_) {}
-    return [];
   }
 
   // --- Invitations API ---
@@ -242,18 +285,9 @@ class ApiService {
   // --- Designs API ---
 
   Future<List<dynamic>> getDesigns() async {
-    final token = await getToken();
-    if (token == null) return [];
-    try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/designs'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-    } catch (e) {
-      print('getDesigns error: $e');
+    final res = await _send('GET', '/designs');
+    if (res.ok && res.body['data'] is List) {
+      return res.body['data'] as List<dynamic>;
     }
     return [];
   }
@@ -264,25 +298,13 @@ class ApiService {
     int initialStock = 50,
     double unitPrice = 700,
   }) async {
-    final token = await getToken();
-    try {
-      final response = await http.post(
-        Uri.parse('$baseUrl/designs'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: json.encode({
-          'name': name,
-          'apparelType': apparelType,
-          'initialStock': initialStock,
-          'unitPrice': unitPrice,
-        }),
-      );
-      return json.decode(response.body);
-    } catch (e) {
-      return {'message': 'Error creating design'};
-    }
+    final res = await _send('POST', '/designs', body: {
+      'name': name,
+      'apparelType': apparelType,
+      'initialStock': initialStock,
+      'unitPrice': unitPrice,
+    });
+    return {'statusCode': res.status, ...res.body};
   }
 
   Future<Map<String, dynamic>> updateDesign(
@@ -292,59 +314,26 @@ class ApiService {
     String? previewImage,
     String? designData,
   }) async {
-    final token = await getToken();
-    try {
-      final response = await http.put(
-        Uri.parse('$baseUrl/designs/$id'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: json.encode({
-          if (name != null) 'name': name,
-          if (apparelType != null) 'apparelType': apparelType,
-          if (previewImage != null) 'previewImage': previewImage,
-          if (designData != null) 'designData': designData,
-        }),
-      );
-      return json.decode(response.body);
-    } catch (e) {
-      return {'message': 'Error updating design'};
-    }
+    final res = await _send('PUT', '/designs/$id', body: {
+      'name': ?name,
+      'apparelType': ?apparelType,
+      'previewImage': ?previewImage,
+      'designData': ?designData,
+    });
+    return {'statusCode': res.status, ...res.body};
   }
 
   Future<Map<String, dynamic>?> getDesignById(String id) async {
-    final token = await getToken();
-    if (token == null) return null;
-    try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/designs/$id'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-    } catch (e) {
-      print('getDesignById error: $e');
-    }
-    return null;
+    final res = await _send('GET', '/designs/$id');
+    return res.ok ? res.body : null;
   }
 
   // --- Inventory API ---
 
   Future<List<dynamic>> getInventory() async {
-    final token = await getToken();
-    if (token == null) return [];
-    try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/inventory'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-    } catch (e) {
-      print('getInventory error: $e');
+    final res = await _send('GET', '/inventory');
+    if (res.ok && res.body['data'] is List) {
+      return res.body['data'] as List<dynamic>;
     }
     return [];
   }
@@ -357,44 +346,22 @@ class ApiService {
     int? quantity,
     String? note,
     int? lowStockThreshold,
+    int? expectedVersion,
   }) async {
-    final token = await getToken();
-    try {
-      final response = await http.put(
-        Uri.parse('$baseUrl/inventory/$id'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: json.encode({
-          if (stockQuantity != null) 'stockQuantity': stockQuantity,
-          if (unitPrice != null) 'unitPrice': unitPrice,
-          if (action != null) 'action': action,
-          if (quantity != null) 'quantity': quantity,
-          if (note != null) 'note': note,
-          if (lowStockThreshold != null) 'lowStockThreshold': lowStockThreshold,
-        }),
-      );
-      return json.decode(response.body);
-    } catch (e) {
-      return {'message': 'Error updating inventory'};
-    }
+    final res = await _send('PUT', '/inventory/$id', body: {
+      'stockQuantity': ?stockQuantity,
+      'unitPrice': ?unitPrice,
+      'action': ?action,
+      'quantity': ?quantity,
+      'note': ?note,
+      'lowStockThreshold': ?lowStockThreshold,
+      'expectedVersion': ?expectedVersion,
+    });
+    return {'statusCode': res.status, ...res.body};
   }
 
   Future<Map<String, dynamic>> getInventorySummary() async {
-    final token = await getToken();
-    if (token == null) return {};
-    try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/inventory/dashboard/summary'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-    } catch (e) {
-      print('getInventorySummary error: $e');
-    }
-    return {};
+    final res = await _send('GET', '/inventory/dashboard/summary');
+    return res.ok ? res.body : {};
   }
 }

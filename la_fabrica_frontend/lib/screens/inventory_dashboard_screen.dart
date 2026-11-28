@@ -14,6 +14,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
   List<dynamic> _inventory = [];
   Map<String, dynamic> _summary = {};
   bool _isLoading = true;
+  final Set<String> _updatingIds = {};
   String _searchQuery = '';
   String _statusFilter = 'all'; // 'all', 'low', 'critical', 'healthy'
 
@@ -31,8 +32,9 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
     await _fetchData();
   }
 
-  Future<void> _fetchData() async {
-    setState(() => _isLoading = true);
+  Future<void> _fetchData({bool showLoader = true}) async {
+    if (!mounted) return;
+    if (showLoader) setState(() => _isLoading = true);
     final items = await _apiService.getInventory();
     final summary = await _apiService.getInventorySummary();
     if (mounted) {
@@ -44,9 +46,24 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
     }
   }
 
-  Future<void> _updateStock(String id, String action, int quantity, {String? note}) async {
-    await _apiService.updateInventoryItem(id, action: action, quantity: quantity, note: note);
-    await _fetchData();
+  Future<bool> _updateStock(String id, String action, int quantity, {String? note}) async {
+    if (_updatingIds.contains(id)) return false;
+    setState(() => _updatingIds.add(id));
+    final res = await _apiService.updateInventoryItem(id, action: action, quantity: quantity, note: note);
+    final ok = res['_id'] != null;
+    if (mounted) {
+      setState(() => _updatingIds.remove(id));
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Update failed'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+    await _fetchData(showLoader: false);
+    return ok;
   }
 
   Future<void> _quickReplenish(dynamic item, int recommendedQty) async {
@@ -74,13 +91,13 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
     );
 
     if (confirmed == true) {
-      await _updateStock(
+      final ok = await _updateStock(
         item['_id'],
         'add',
         recommendedQty,
         note: 'Warehouse Replenishment +$recommendedQty units',
       );
-      if (mounted) {
+      if (ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('✓ Replenished +$recommendedQty units for ${item['productName']}'),
@@ -188,10 +205,23 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
         ],
       ),
     );
+    controller.dispose();
 
     if (result != null) {
-      await _apiService.updateInventoryItem(item['_id'], unitPrice: result);
-      await _fetchData();
+      final res = await _apiService.updateInventoryItem(
+        item['_id'],
+        unitPrice: result,
+        expectedVersion: (item['__v'] as num?)?.toInt(),
+      );
+      if (res['_id'] == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Failed to update price'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+      await _fetchData(showLoader: false);
     }
   }
 
@@ -242,34 +272,39 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
           children: [
             // Top Bar with LA FABRICA Logo ONLY (Strictly isolated — NO Designer links!)
             Padding(
-              padding: const EdgeInsets.fromLTRB(34, 20, 34, 18),
-              child: Row(
-                children: [
-                  InkWell(
-                    onTap: _logout,
-                    child: const Row(
-                      children: [
-                        Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
-                        SizedBox(width: 4),
-                        Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xff171817),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                    child: const Text(
-                      'INVENTORY PORTAL',
-                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: Colors.white),
-                    ),
-                  ),
-                  const Spacer(),
-                  SizedBox(
-                    width: 240,
+              padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 820;
+                  final brandAndBadge = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () {},
+                        child: const Row(
+                          children: [
+                            Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
+                            SizedBox(width: 4),
+                            Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xff171817),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                        child: const Text(
+                          'INVENTORY PORTAL',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  );
+                  final searchBox = SizedBox(
+                    width: narrow ? double.infinity : 240,
                     height: 42,
                     child: TextField(
                       onChanged: (val) => setState(() => _searchQuery = val),
@@ -282,24 +317,57 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                         isDense: true,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 22),
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: const Color(0xff171817),
-                    child: Text(
-                      initials.isEmpty ? 'IV' : initials,
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Text(_userName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  IconButton(
-                    icon: const Icon(Icons.logout, size: 18),
-                    tooltip: 'Logout',
-                    onPressed: _logout,
-                  ),
-                ],
+                  );
+                  final userRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: const Color(0xff171817),
+                        child: Text(
+                          initials.isEmpty ? 'IV' : initials,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          _userName,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.logout, size: 18),
+                        tooltip: 'Logout',
+                        onPressed: _logout,
+                      ),
+                    ],
+                  );
+
+                  if (narrow) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [brandAndBadge, userRow],
+                        ),
+                        const SizedBox(height: 12),
+                        searchBox,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      brandAndBadge,
+                      const Spacer(),
+                      searchBox,
+                      const SizedBox(width: 22),
+                      userRow,
+                    ],
+                  );
+                },
               ),
             ),
             const Divider(height: 1),
@@ -508,7 +576,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                                             children: [
                                               IconButton(
                                                 icon: const Icon(Icons.remove_circle_outline, size: 18),
-                                                onPressed: () => _updateStock(item['_id'], 'reduce', 5),
+                                                onPressed: _updatingIds.contains(item['_id']) ? null : () => _updateStock(item['_id'], 'reduce', 5),
                                                 tooltip: 'Deduct 5 stock',
                                               ),
                                               Text(
@@ -517,7 +585,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.add_circle_outline, size: 18),
-                                                onPressed: () => _updateStock(item['_id'], 'add', 5),
+                                                onPressed: _updatingIds.contains(item['_id']) ? null : () => _updateStock(item['_id'], 'add', 5),
                                                 tooltip: 'Add 5 stock',
                                               ),
                                             ],
@@ -548,7 +616,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                                       child: Text(
-                                        '₹${((item['stockQuantity'] as num) * (item['unitPrice'] as num)).toStringAsFixed(0)}',
+                                        '₹${(((item['stockQuantity'] as num?) ?? 0) * ((item['unitPrice'] as num?) ?? 0)).toStringAsFixed(0)}',
                                         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Color(0xff171817)),
                                       ),
                                     ),

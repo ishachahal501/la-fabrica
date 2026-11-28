@@ -7,6 +7,7 @@ import 'screens/inventory_dashboard_screen.dart';
 import 'services/api_service.dart';
 
 void main() {
+  ApiService.baseUrl;
   runApp(const LaFabricaApp());
 }
 
@@ -16,6 +17,7 @@ class LaFabricaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: ApiService.navigatorKey,
       title: 'La Fabrica',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

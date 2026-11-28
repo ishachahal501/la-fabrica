@@ -42,7 +42,7 @@ class HomeScreen extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     decoration: BoxDecoration(
-                      border: Border.all(color: const Color(0xff171817).withOpacity(0.2)),
+                      border: Border.all(color: const Color(0xff171817).withValues(alpha: 0.2)),
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: const Text(
@@ -224,7 +224,7 @@ class _PortalCardState extends State<_PortalCard> {
           boxShadow: [
             if (_hovered)
               BoxShadow(
-                color: Colors.black.withOpacity(0.08),
+                color: Colors.black.withValues(alpha: 0.08),
                 blurRadius: 24,
                 offset: const Offset(0, 12),
               ),

@@ -8,6 +8,9 @@ Future<Uint8List?> pickImageBytesPlatform() async {
   final Completer<Uint8List?> completer = Completer();
   final html.FileUploadInputElement input = html.FileUploadInputElement();
   input.accept = 'image/*';
+  input.on['cancel'].first.then((_) {
+    if (!completer.isCompleted) completer.complete(null);
+  });
   input.click();
 
   input.onChange.listen((e) {

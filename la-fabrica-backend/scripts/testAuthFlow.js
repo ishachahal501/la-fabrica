@@ -1,3 +1,4 @@
+process.env.NODE_ENV = 'test';
 require('dotenv').config({ path: __dirname + '/../.env' });
 const express = require('express');
 const cors = require('cors');
@@ -60,15 +61,11 @@ async function runAuthTests() {
   console.log('LA FABRICA AUTHENTICATION FLOW TEST');
   console.log('====================================');
 
-  // 1. Connect DB with fallback
-  let uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/test';
-  const localUri = 'mongodb://127.0.0.1:27017/test';
-  try {
-    await mongoose.connect(uri, { serverSelectionTimeoutMS: 4000 });
-  } catch (_) {
-    await mongoose.connect(localUri, { serverSelectionTimeoutMS: 4000 });
-  }
-  console.log('✓ Connected to MongoDB database:', mongoose.connection.name);
+  // 1. Connect strictly to dedicated test database
+  const uri = process.env.MONGO_URI_TEST;
+  require('./_guard')(uri);
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+  console.log('✓ Connected to MongoDB test database:', mongoose.connection.name);
 
   // Start test server on random port
   server = app.listen(0);
@@ -157,13 +154,17 @@ async function runAuthTests() {
   console.log('\n====================================');
   console.log('AUTHENTICATION FLOW TEST: PASS');
   console.log('====================================');
-
-  server.close();
-  await mongoose.disconnect();
 }
 
-runAuthTests().catch((err) => {
-  console.error('✗ Test failed:', err);
-  if (server) server.close();
-  process.exit(1);
-});
+runAuthTests()
+  .catch((err) => {
+    console.error('✗ Test failed:', err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (server) server.close();
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.db.dropDatabase().catch(() => {});
+      await mongoose.disconnect().catch(() => {});
+    }
+  });

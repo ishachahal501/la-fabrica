@@ -1,20 +1,30 @@
 const express = require('express');
 const mongoose = require('mongoose');
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const Inventory = require('../models/Inventory');
 const Design = require('../models/Design');
 const { protect } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
-// Throttle authenticated inventory writes.
+const MAX_NOTE = 200;
+const MAX_QTY = 1000000;
+const MAX_PRICE = 10000000;
+
+function safeNote(value, fallback) {
+    const text = (typeof value === 'string' ? value : '').trim().slice(0, MAX_NOTE);
+    return { $literal: text || fallback };
+}
+
+// Throttle authenticated inventory writes per user.
 // In-memory storage is suitable for a single-instance demo.
 // Use a shared store when deploying multiple backend instances.
 const inventoryWriteLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 120,
-    standardHeaders: true,
+    limit: 600,
+    standardHeaders: 'draft-7',
     legacyHeaders: false,
+    keyGenerator: (req) => req.user?._id?.toString() || ipKeyGenerator(req.ip),
     skip: () => process.env.NODE_ENV === 'test',
     message: {
         message: 'Too many inventory updates. Please wait before trying again.'
@@ -90,6 +100,7 @@ router.get('/', async (req, res) => {
                 isCritical,
                 recommendedRestock,
                 recentChanges: (item.recentChanges || []).slice(0, 10),
+                __v: item.__v ?? 0,
                 createdAt: item.createdAt,
                 updatedAt: item.updatedAt
             };
@@ -137,12 +148,17 @@ router.get('/dashboard/summary', async (req, res) => {
                         $sum: {
                             $cond: [
                                 {
-                                    $lt: [
-                                        '$stockQuantity',
+                                    $and: [
+                                        { $gt: ['$stockQuantity', 0] },
                                         {
-                                            $ifNull: [
-                                                '$lowStockThreshold',
-                                                15
+                                            $lt: [
+                                                '$stockQuantity',
+                                                {
+                                                    $ifNull: [
+                                                        '$lowStockThreshold',
+                                                        15
+                                                    ]
+                                                }
                                             ]
                                         }
                                     ]
@@ -373,6 +389,7 @@ router.get('/:id', async (req, res) => {
             stockQuantity: item.stockQuantity,
             unitPrice: item.unitPrice,
             totalValue: item.stockQuantity * item.unitPrice,
+            __v: item.__v ?? 0,
             createdAt: item.createdAt,
             updatedAt: item.updatedAt
         });
@@ -498,6 +515,12 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
                 });
             }
 
+            if (numQty > MAX_QTY) {
+                return res.status(400).json({
+                    message: `Quantity cannot exceed ${MAX_QTY}`
+                });
+            }
+
             if (action === 'reduce') {
                 if (currentItem.stockQuantity < numQty) {
                     return res.status(400).json({
@@ -512,7 +535,8 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
 
             const delta = action === 'add' ? numQty : -numQty;
 
-            const logNote = note || (
+            const logNote = safeNote(
+                note,
                 action === 'add'
                     ? `Replenished +${numQty} units`
                     : `Dispatched -${numQty} units`
@@ -585,6 +609,12 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
                     });
                 }
 
+                if (numStock > MAX_QTY) {
+                    return res.status(400).json({
+                        message: `stockQuantity cannot exceed ${MAX_QTY}`
+                    });
+                }
+
                 setStage.stockQuantity = numStock;
 
                 setStage.recentChanges = {
@@ -606,8 +636,10 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
                                             },
                                             previousStock: '$stockQuantity',
                                             newStock: numStock,
-                                            note: note ||
-                                                `Manual adjustment to ${numStock} units`,
+                                            note: safeNote(
+                                                note,
+                                                `Manual adjustment to ${numStock} units`
+                                            ),
                                             timestamp: '$$NOW'
                                         }],
                                         {
@@ -636,6 +668,12 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
                 if (!Number.isFinite(numPrice) || numPrice < 0) {
                     return res.status(400).json({
                         message: 'unitPrice must be a non-negative finite number'
+                    });
+                }
+
+                if (numPrice > MAX_PRICE) {
+                    return res.status(400).json({
+                        message: `unitPrice cannot exceed ${MAX_PRICE}`
                     });
                 }
 

@@ -81,7 +81,7 @@ void main() {
       expect(c.loadState, LoadState.ready);
       expect(c.apparelType, ApparelType.hoodie);
       expect(c.elements.single.content, 'Hi');
-      expect(c.garmentColor, Colors.red);
+      expect(c.garmentColor, const Color(0xFFF44336));
     });
 
     test('an unreadable saved design is left untouched', () async {

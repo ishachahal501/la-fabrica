@@ -20,8 +20,37 @@ jobs:
           cache-dependency-path: la-fabrica-backend/package-lock.json
       - run: npm ci
       - run: npm audit --omit=dev
-      - run: node --check server.js middleware/*.js models/*.js routes/*.js scripts/*.js
+      # node --check only looks at ONE file per call, so check each file on its own
+      - run: |
+          for f in server.js middleware/*.js models/*.js utils/*.js routes/*.js scripts/*.js test/*.js; do
+            node --check "$f"
+          done
       - run: npm run test:unit
+
+  # Runs the real app against a throw-away MongoDB service. Slower, so only on pull requests and main.
+  backend-integration:
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+    defaults:
+      run:
+        working-directory: la-fabrica-backend
+    env:
+      MONGO_URI_TEST: mongodb://127.0.0.1:27017/la_fabrica_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: la-fabrica-backend/package-lock.json
+      - run: npm ci
+      - run: npm run test:integration
+      - run: node scripts/testAuthFlow.js
+      - run: node scripts/testDesignFlow.js
+      - run: node scripts/testIntegrity.js
 
   frontend:
     runs-on: ubuntu-latest
@@ -34,5 +63,6 @@ jobs:
         with:
           channel: 'stable'
       - run: flutter pub get
-      - run: flutter analyze
+      # --no-fatal-infos: style hints do not fail the build, warnings and errors still do
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test

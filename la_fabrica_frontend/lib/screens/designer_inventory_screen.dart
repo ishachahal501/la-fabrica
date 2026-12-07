@@ -206,7 +206,8 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
         ],
       ),
     );
-    controller.dispose();
+    // Dispose after the dialog's closing animation has finished.
+    Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
 
     if (result != null) {
       final res = await _apiService.updateInventoryItem(
@@ -251,7 +252,7 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Generate an authorized invitation code to grant an inventory manager access to your stock and pricing.',
+                    'Generate an invitation code to give an inventory manager access to your stock and pricing. The manager can be new or already work for other designers. You can see what they change under Activity, and remove access any time under Team.',
                     style: TextStyle(fontSize: 13, color: Color(0xff6e706b)),
                   ),
                   const SizedBox(height: 20),
@@ -357,7 +358,8 @@ class _DesignerInventoryScreenState extends State<DesignerInventoryScreen> {
         },
       ),
     );
-    emailController.dispose();
+    // Dispose after the dialog's closing animation has finished.
+    Future<void>.delayed(const Duration(milliseconds: 400), emailController.dispose);
   }
 
   Future<void> _logout() async {

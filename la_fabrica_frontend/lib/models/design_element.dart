@@ -22,6 +22,10 @@ class DesignElement {
     this.fontSize = 24.0,
     this.imageData,
     this.strokeWidth = 2.0,
+    this.opacity = 1.0,
+    this.locked = false,
+    this.hidden = false,
+    this.altText = '',
   });
 
   final String id;
@@ -41,6 +45,10 @@ class DesignElement {
   double fontSize;
   String? imageData; // base64 Data URI
   double strokeWidth;
+  double opacity; // 0.0 - 1.0
+  bool locked; // locked layers cannot be moved or selected on the canvas
+  bool hidden; // hidden layers are not drawn or exported
+  String altText; // description for screen readers (images)
 
   Map<String, dynamic> toJson() {
     return {
@@ -61,6 +69,12 @@ class DesignElement {
       'fontSize': fontSize,
       if (imageData != null) 'imageData': imageData,
       'strokeWidth': strokeWidth,
+      // New fields are only written when they differ from the defaults,
+      // so older designs and older app versions keep working unchanged.
+      if (opacity != 1.0) 'opacity': opacity,
+      if (locked) 'locked': true,
+      if (hidden) 'hidden': true,
+      if (altText.isNotEmpty) 'altText': altText,
     };
   }
 
@@ -117,6 +131,10 @@ class DesignElement {
       fontSize: (json['fontSize'] as num?)?.toDouble() ?? 24.0,
       imageData: json['imageData']?.toString(),
       strokeWidth: (json['strokeWidth'] as num?)?.toDouble() ?? 2.0,
+      opacity: ((json['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+      locked: json['locked'] == true,
+      hidden: json['hidden'] == true,
+      altText: json['altText']?.toString() ?? '',
     );
   }
 

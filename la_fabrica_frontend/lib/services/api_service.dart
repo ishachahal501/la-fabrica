@@ -64,7 +64,11 @@ class ApiService {
         'GET' => http.get(uri, headers: headers),
         'POST' => http.post(uri, headers: headers, body: json.encode(body)),
         'PUT' => http.put(uri, headers: headers, body: json.encode(body)),
-        _ => http.delete(uri, headers: headers),
+        _ => http.delete(
+            uri,
+            headers: headers,
+            body: body == null ? null : json.encode(body),
+          ),
       }).timeout(const Duration(seconds: 15));
 
       Map<String, dynamic> parsed = {};
@@ -96,6 +100,11 @@ class ApiService {
     return prefs.getString('userRole');
   }
 
+  Future<String> getUserPhone() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('userPhone') ?? '';
+  }
+
   Future<String?> getUserName() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('userName');
@@ -117,6 +126,7 @@ class ApiService {
     await prefs.setString('userId', (user['id'] ?? user['_id'] ?? '').toString());
     await prefs.setString('userName', user['name'] ?? '');
     await prefs.setString('userEmail', user['email'] ?? '');
+    await prefs.setString('userPhone', (user['phone'] ?? '').toString());
     await prefs.setString('userRole', user['role'] ?? 'designer');
     if (user['assignedDesignerId'] != null) {
       await prefs.setString('assignedDesignerId', user['assignedDesignerId'].toString());
@@ -147,7 +157,7 @@ class ApiService {
       final response = await http.get(
         Uri.parse('$baseUrl/auth/me'),
         headers: {'Authorization': 'Bearer $token'},
-      );
+      ).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         if (data['id'] != null || data['_id'] != null) {
@@ -155,6 +165,7 @@ class ApiService {
           await prefs.setString('userId', (data['id'] ?? data['_id']).toString());
           await prefs.setString('userName', data['name'] ?? '');
           await prefs.setString('userEmail', data['email'] ?? '');
+          await prefs.setString('userPhone', (data['phone'] ?? '').toString());
           await prefs.setString('userRole', data['role'] ?? 'designer');
           if (data['assignedDesignerId'] != null) {
             await prefs.setString('assignedDesignerId', data['assignedDesignerId'].toString());
@@ -185,6 +196,7 @@ class ApiService {
     required String role,
     String? inviteCode,
     String? assignedDesignerId,
+    String? phone,
   }) async {
     try {
       final response = await http.post(
@@ -196,7 +208,7 @@ class ApiService {
           'password': password,
           'role': role,
           if (inviteCode != null && inviteCode.isNotEmpty) 'inviteCode': inviteCode,
-          if (assignedDesignerId != null && assignedDesignerId.isNotEmpty) 'assignedDesignerId': assignedDesignerId,
+          if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
         }),
       );
       final body = json.decode(response.body);
@@ -221,7 +233,7 @@ class ApiService {
         body: json.encode({
           'email': email,
           'password': password,
-          'expectedRole': ?expectedRole,
+          if (expectedRole != null) 'expectedRole': expectedRole,
         }),
       );
       final body = json.decode(response.body);
@@ -284,8 +296,8 @@ class ApiService {
 
   // --- Designs API ---
 
-  Future<List<dynamic>> getDesigns() async {
-    final res = await _send('GET', '/designs');
+  Future<List<dynamic>> getDesigns({int limit = 100, int skip = 0}) async {
+    final res = await _send('GET', '/designs?limit=$limit&skip=$skip');
     if (res.ok && res.body['data'] is List) {
       return res.body['data'] as List<dynamic>;
     }
@@ -315,10 +327,10 @@ class ApiService {
     String? designData,
   }) async {
     final res = await _send('PUT', '/designs/$id', body: {
-      'name': ?name,
-      'apparelType': ?apparelType,
-      'previewImage': ?previewImage,
-      'designData': ?designData,
+      if (name != null) 'name': name,
+      if (apparelType != null) 'apparelType': apparelType,
+      if (previewImage != null) 'previewImage': previewImage,
+      if (designData != null) 'designData': designData,
     });
     return {'statusCode': res.status, ...res.body};
   }
@@ -330,8 +342,12 @@ class ApiService {
 
   // --- Inventory API ---
 
-  Future<List<dynamic>> getInventory() async {
-    final res = await _send('GET', '/inventory');
+  /// [designerId] narrows the list to one designer (inventory managers can work for several).
+  Future<List<dynamic>> getInventory({String? designerId}) async {
+    final res = await _send(
+      'GET',
+      designerId == null ? '/inventory' : '/inventory?designerId=$designerId',
+    );
     if (res.ok && res.body['data'] is List) {
       return res.body['data'] as List<dynamic>;
     }
@@ -349,19 +365,89 @@ class ApiService {
     int? expectedVersion,
   }) async {
     final res = await _send('PUT', '/inventory/$id', body: {
-      'stockQuantity': ?stockQuantity,
-      'unitPrice': ?unitPrice,
-      'action': ?action,
-      'quantity': ?quantity,
-      'note': ?note,
-      'lowStockThreshold': ?lowStockThreshold,
-      'expectedVersion': ?expectedVersion,
+      if (stockQuantity != null) 'stockQuantity': stockQuantity,
+      if (unitPrice != null) 'unitPrice': unitPrice,
+      if (action != null) 'action': action,
+      if (quantity != null) 'quantity': quantity,
+      if (note != null) 'note': note,
+      if (lowStockThreshold != null) 'lowStockThreshold': lowStockThreshold,
+      if (expectedVersion != null) 'expectedVersion': expectedVersion,
     });
     return {'statusCode': res.status, ...res.body};
   }
 
-  Future<Map<String, dynamic>> getInventorySummary() async {
-    final res = await _send('GET', '/inventory/dashboard/summary');
+  Future<Map<String, dynamic>> getInventorySummary({String? designerId}) async {
+    final res = await _send(
+      'GET',
+      designerId == null
+          ? '/inventory/dashboard/summary'
+          : '/inventory/dashboard/summary?designerId=$designerId',
+    );
     return res.ok ? res.body : {};
   }
+
+  // --- Team: inventory managers <-> designers ---
+
+  /// Inventory manager: designers this manager currently works for.
+  Future<List<dynamic>> getMyDesigners() async {
+    final res = await _send('GET', '/auth/my-designers');
+    return res.ok && res.body['data'] is List ? res.body['data'] as List<dynamic> : [];
+  }
+
+  /// Inventory manager: join another designer with an invitation code.
+  Future<ApiResult> acceptInvitation(String code) =>
+      _send('POST', '/auth/invitations/accept', body: {'code': code.trim()});
+
+  /// Update display name and/or phone. Returns the refreshed user.
+  Future<ApiResult> updateProfile({String? name, String? phone}) async {
+    final res = await _send('PUT', '/auth/profile', body: {
+      if (name != null) 'name': name,
+      if (phone != null) 'phone': phone,
+    });
+    if (res.ok) {
+      final prefs = await SharedPreferences.getInstance();
+      if (res.body['name'] != null) await prefs.setString('userName', res.body['name'].toString());
+      await prefs.setString('userPhone', (res.body['phone'] ?? '').toString());
+    }
+    return res;
+  }
+
+  /// Designer: inventory managers with contact details and an activity summary.
+  Future<List<dynamic>> getManagers() async {
+    final res = await _send('GET', '/auth/managers');
+    return res.ok && res.body['data'] is List ? res.body['data'] as List<dynamic> : [];
+  }
+
+  /// Designer: stop a manager from accessing this designer's inventory.
+  Future<ApiResult> removeManager(String managerId) =>
+      _send('DELETE', '/auth/managers/$managerId');
+
+  /// Designer: manager activity feed, newest first. Pass [before] (the previous nextCursor) for more.
+  Future<ApiResult> getActivity({
+    String? before,
+    String? managerId,
+    String? action,
+    int limit = 30,
+  }) {
+    final q = <String>['limit=$limit'];
+    if (before != null) q.add('before=$before');
+    if (managerId != null && managerId.isNotEmpty) q.add('managerId=$managerId');
+    if (action != null && action.isNotEmpty) q.add('action=$action');
+    return _send('GET', '/activity?${q.join('&')}');
+  }
+
+  /// Designer: number of manager actions since the feed was last opened (max 100).
+  Future<int> getUnreadActivityCount() async {
+    final res = await _send('GET', '/activity/unread-count');
+    final c = res.body['count'];
+    return res.ok && c is num ? c.toInt() : 0;
+  }
+
+  Future<void> markActivitySeen() async {
+    await _send('POST', '/activity/mark-seen');
+  }
+
+  /// Permanently deletes the signed-in account; the password is required.
+  Future<ApiResult> deleteAccount(String currentPassword) =>
+      _send('DELETE', '/auth/me', body: {'currentPassword': currentPassword});
 }

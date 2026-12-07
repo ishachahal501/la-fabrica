@@ -4,6 +4,7 @@ import 'screens/auth_screens.dart';
 import 'screens/designer_dashboard.dart';
 import 'screens/designer_inventory_screen.dart';
 import 'screens/inventory_dashboard_screen.dart';
+import 'screens/team_activity_screen.dart';
 import 'services/api_service.dart';
 
 void main() {
@@ -70,6 +71,15 @@ class LaFabricaApp extends StatelessWidget {
               builder: (_) => const ProtectedRoute(
                 requiredRole: 'designer',
                 child: DesignerInventoryScreen(),
+              ),
+            );
+
+          case '/designer/activity':
+            final tab = settings.arguments is int ? settings.arguments as int : 0;
+            return MaterialPageRoute(
+              builder: (_) => ProtectedRoute(
+                requiredRole: 'designer',
+                child: TeamActivityScreen(initialTab: tab),
               ),
             );
 

@@ -8,13 +8,15 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test test/security.test.js && node scripts/testAuthFlow.js && node scripts/testDesignFlow.js && node scripts/testIntegrity.js",
-    "test:unit": "node --test test/security.test.js",
+    "test": "node --test test/security.test.js test/activity.unit.test.js && node scripts/testAuthFlow.js && node scripts/testDesignFlow.js && node scripts/testIntegrity.js && npm run test:integration",
+    "test:unit": "node --test test/security.test.js test/activity.unit.test.js",
     "test:auth": "node scripts/testAuthFlow.js",
     "test:design": "node scripts/testDesignFlow.js",
     "test:integrity": "node scripts/testIntegrity.js",
     "db:check": "node scripts/checkDatabase.js",
-    "db:migrate": "node scripts/migrateDatabase.js"
+    "db:migrate": "node scripts/migrateDatabase.js",
+    "test:integration": "node --test test/team.integration.test.js",
+    "db:migrate:memberships": "node scripts/migrateMemberships.js"
   },
   "keywords": [],
   "author": "",

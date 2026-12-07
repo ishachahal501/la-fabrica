@@ -3,7 +3,11 @@ const mongoose = require('mongoose');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const Inventory = require('../models/Inventory');
 const Design = require('../models/Design');
+const User = require('../models/User');
+const ActivityLog = require('../models/ActivityLog');
 const { protect } = require('../middleware/authMiddleware');
+const { resolveScope, canAccessDesigner } = require('../utils/access');
+const { buildActivityEntries } = require('../utils/activity');
 
 const router = express.Router();
 
@@ -33,12 +37,14 @@ const inventoryWriteLimiter = rateLimit({
 
 router.use(protect);
 
-// Resolve the designer whose inventory the authenticated user may access.
-const getTargetDesignerId = (user) => {
-    if (user.role === 'designer') return user._id;
-    if (user.role === 'inventory') return user.assignedDesignerId;
-    return null;
-};
+// Which designers' inventory the signed-in user may see is decided in utils/access.js:
+// a designer sees their own; an inventory manager sees every designer they are linked to,
+// optionally narrowed with ?designerId=.
+async function designerNameMap(ids) {
+    if (!ids.length) return new Map();
+    const rows = await User.find({ _id: { $in: ids } }).select('name').lean();
+    return new Map(rows.map((r) => [String(r._id), r.name]));
+}
 
 // Format apparel type as a human-readable label.
 function formatApparelLabel(type) {
@@ -55,15 +61,18 @@ function formatApparelLabel(type) {
 // GET all inventory items for the authenticated user / assigned designer.
 router.get('/', async (req, res) => {
     try {
-        const designerId = getTargetDesignerId(req.user);
-
-        if (!designerId) {
+        const scope = await resolveScope(req);
+        if (scope.error) {
+            return res.status(scope.error.status).json({ message: scope.error.message });
+        }
+        if (!scope.ids.length) {
             return res.json([]);
         }
 
-        const items = await Inventory.find({ designerId })
+        const items = await Inventory.find({ designerId: { $in: scope.ids } })
             .populate('designId', 'name apparelType previewImage')
             .sort({ updatedAt: -1 });
+        const names = await designerNameMap(scope.ids);
 
         const formatted = items.map(item => {
             const threshold = item.lowStockThreshold || 15;
@@ -82,6 +91,7 @@ router.get('/', async (req, res) => {
             return {
                 _id: item._id,
                 designerId: item.designerId,
+                designerName: names.get(String(item.designerId)) || '',
                 designId: item.designId?._id || item.designId,
                 productName:
                     item.productName ||
@@ -118,9 +128,12 @@ router.get('/', async (req, res) => {
 // GET dashboard summary and stock-health analytics.
 router.get('/dashboard/summary', async (req, res) => {
     try {
-        const designerId = getTargetDesignerId(req.user);
+        const scope = await resolveScope(req);
+        if (scope.error) {
+            return res.status(scope.error.status).json({ message: scope.error.message });
+        }
 
-        if (!designerId) {
+        if (!scope.ids.length) {
             return res.json({
                 totalProducts: 0,
                 availableStock: 0,
@@ -135,10 +148,10 @@ router.get('/dashboard/summary', async (req, res) => {
             });
         }
 
-        const objectId = new mongoose.Types.ObjectId(designerId);
+        const designerFilter = { $in: scope.ids };
 
         const stats = await Inventory.aggregate([
-            { $match: { designerId: objectId } },
+            { $match: { designerId: designerFilter } },
             {
                 $group: {
                     _id: null,
@@ -210,7 +223,7 @@ router.get('/dashboard/summary', async (req, res) => {
 
         // Fetch low-stock items for replenishment recommendations.
         const lowItems = await Inventory.find({
-            designerId: objectId,
+            designerId: designerFilter,
             $expr: {
                 $lt: [
                     '$stockQuantity',
@@ -251,7 +264,7 @@ router.get('/dashboard/summary', async (req, res) => {
 
         // Fetch recent stock movements from embedded inventory history.
         const recentItems = await Inventory.find({
-            designerId: objectId,
+            designerId: designerFilter,
             'recentChanges.0': { $exists: true }
         })
             .populate('designId', 'name apparelType')
@@ -363,12 +376,7 @@ router.get('/:id', async (req, res) => {
             });
         }
 
-        const targetDesignerId = getTargetDesignerId(req.user);
-
-        if (
-            !targetDesignerId ||
-            item.designerId.toString() !== targetDesignerId.toString()
-        ) {
+        if (!(await canAccessDesigner(req.user, item.designerId))) {
             return res.status(403).json({
                 message: 'Forbidden: You are not authorized to view this inventory item'
             });
@@ -416,14 +424,6 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
             });
         }
 
-        const targetDesignerId = getTargetDesignerId(req.user);
-
-        if (!targetDesignerId) {
-            return res.status(403).json({
-                message: 'Forbidden: You are not authorized to modify inventory'
-            });
-        }
-
         // Load current record for ownership and version checks.
         const currentItem = await Inventory.findById(req.params.id);
 
@@ -433,14 +433,13 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
             });
         }
 
-        if (
-            currentItem.designerId.toString() !==
-            targetDesignerId.toString()
-        ) {
+        // Designers may edit their own items; managers only items of designers they are linked to.
+        if (!(await canAccessDesigner(req.user, currentItem.designerId))) {
             return res.status(403).json({
                 message: 'Forbidden: You are not authorized to modify this inventory item'
             });
         }
+        const targetDesignerId = currentItem.designerId;
 
         const {
             stockQuantity,
@@ -707,7 +706,8 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
         // Execute atomic update. Retry stale-version conflicts for
         // relative stock adjustments; keep absolute edits conflict-safe.
         let updatedItem = null;
-        const maxAttempts = action !== undefined ? 5 : 1;
+        const hasExplicitVersion = requestedVersion !== undefined;
+        const maxAttempts = action !== undefined && !hasExplicitVersion ? 5 : 1;
 
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             updatedItem = await Inventory.findOneAndUpdate(
@@ -802,6 +802,22 @@ router.put('/:id', inventoryWriteLimiter, async (req, res) => {
             });
         }
 
+
+        // Record what an inventory manager changed so the designer can review it.
+        // Logging is best effort: a logging failure must never undo or block the stock update.
+        if (req.user.role === 'inventory') {
+            try {
+                const entries = buildActivityEntries({
+                    currentItem,
+                    updatedItem,
+                    body: req.body,
+                    actor: req.user
+                });
+                if (entries.length) await ActivityLog.insertMany(entries);
+            } catch (logErr) {
+                console.error('ACTIVITY LOG ERROR:', logErr.message || logErr);
+            }
+        }
 
         return res.json({
             _id: updatedItem._id,

@@ -157,19 +157,15 @@ async function runIntegrityTests() {
   }
   console.log('✓ Reused invitation code correctly rejected');
 
-  // TEST 4: Designers list endpoint is protected
-  console.log('\n--- 4. Testing /api/auth/designers is Protected ---');
+  // TEST 4: The old "list every designer" endpoint no longer exists (it leaked names and emails)
+  console.log('\n--- 4. Testing /api/auth/designers is Gone ---');
   const publicDesigners = await request('GET', '/auth/designers');
-  console.log('Public /designers access status:', publicDesigners.status);
-  if (publicDesigners.status !== 401) {
-    throw new Error(`Expected HTTP 401 for unauthenticated /designers, got ${publicDesigners.status}`);
-  }
   const authDesigners = await request('GET', '/auth/designers', null, designerToken);
-  console.log('Authenticated /designers access status:', authDesigners.status);
-  if (authDesigners.status !== 200) {
-    throw new Error(`Expected HTTP 200 for authenticated /designers, got ${authDesigners.status}`);
+  console.log('Public /designers status:', publicDesigners.status, '| authenticated:', authDesigners.status);
+  if (publicDesigners.status !== 404 || authDesigners.status !== 404) {
+    throw new Error('Expected HTTP 404 for /designers (endpoint was removed to stop designer enumeration)');
   }
-  console.log('✓ /api/auth/designers correctly protected from public scraping');
+  console.log('✓ /api/auth/designers no longer exists');
 
   // TEST 5: Malformed ObjectId returns HTTP 400 (Not 500)
   console.log('\n--- 5. Testing Malformed MongoDB IDs Return HTTP 400 ---');

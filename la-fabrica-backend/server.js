@@ -8,6 +8,7 @@ const helmet = require('helmet');
 const authRoutes = require('./routes/auth');
 const designRoutes = require('./routes/designs');
 const inventoryRoutes = require('./routes/inventory');
+const activityRoutes = require('./routes/activity');
 
 const app = express();
 
@@ -57,6 +58,7 @@ app.get('/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/designs', designRoutes);
 app.use('/api/inventory', inventoryRoutes);
+app.use('/api/activity', activityRoutes);
 
 // 404 JSON handler for unknown API routes
 app.use('/api', (req, res) => {
@@ -100,9 +102,13 @@ async function startServer() {
   try {
     const Invitation = require('./models/Invitation');
     const Inventory = require('./models/Inventory');
+    const Membership = require('./models/Membership');
+    const ActivityLog = require('./models/ActivityLog');
     await Promise.all([
       Invitation.syncIndexes(),
-      Inventory.syncIndexes()
+      Inventory.syncIndexes(),
+      Membership.syncIndexes(),
+      ActivityLog.syncIndexes()
     ]);
     console.log('✓ Database schema and TTL indexes verified');
   } catch (idxErr) {
@@ -120,6 +126,8 @@ function shutdown(signal) {
     httpServer.close(() => {
       mongoose.disconnect().finally(() => process.exit(0));
     });
+    if (typeof httpServer.closeIdleConnections === 'function') httpServer.closeIdleConnections();
+    setTimeout(() => process.exit(0), 10000).unref();
   } else {
     mongoose.disconnect().finally(() => process.exit(0));
   }

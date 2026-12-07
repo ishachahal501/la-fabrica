@@ -1,9 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/design_project.dart';
 import '../services/api_service.dart';
+import '../studio/studio_screen.dart';
 import '../widgets/apparel_mockup.dart';
-import 'design_editor.dart';
 
 class DesignerDashboard extends StatefulWidget {
   const DesignerDashboard({super.key});
@@ -17,6 +19,8 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
   String _userName = 'Designer';
   bool _isLoading = false;
   String _searchQuery = '';
+  int _unread = 0;
+  Timer? _unreadTimer;
 
   final List<DesignProject> _projects = [];
 
@@ -24,6 +28,25 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
   void initState() {
     super.initState();
     _loadData();
+    _loadUnread();
+    // Check for new inventory-manager activity once a minute while the dashboard is open.
+    _unreadTimer = Timer.periodic(const Duration(seconds: 60), (_) => _loadUnread());
+  }
+
+  @override
+  void dispose() {
+    _unreadTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadUnread() async {
+    final n = await _apiService.getUnreadActivityCount();
+    if (mounted && n != _unread) setState(() => _unread = n);
+  }
+
+  Future<void> _openTeam(int tab) async {
+    await Navigator.pushNamed(context, '/designer/activity', arguments: tab);
+    if (mounted) _loadUnread();
   }
 
   Future<void> _loadData() async {
@@ -73,7 +96,7 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
   }
 
   void _openEditor(DesignProject project) async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => DesignEditor(project: project)));
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => StudioScreen(project: project)));
     if (mounted) {
       _fetchDesigns();
     }
@@ -138,45 +161,29 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final narrow = constraints.maxWidth < 820;
-                  final brandAndNav = Row(
-                    mainAxisSize: MainAxisSize.min,
+                  final navLinks = Wrap(
+                    spacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      InkWell(
-                        onTap: () {},
-                        child: const _Brand(),
+                      _NavLink(label: 'DESIGNS', active: true, onTap: () {}),
+                      _NavLink(
+                        label: 'Inventory',
+                        onTap: () => Navigator.pushNamed(context, '/designer/inventory'),
                       ),
-                      const SizedBox(width: 24),
-                      TextButton(
-                        onPressed: () {},
-                        child: const Text(
-                          'DESIGNS',
-                          style: TextStyle(
-                            fontSize: 12,
-                            letterSpacing: 1.8,
-                            fontWeight: FontWeight.w900,
-                            color: Color(0xff171817),
-                            decoration: TextDecoration.underline,
-                            decorationThickness: 2,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      TextButton(
-                        onPressed: () {
-                          Navigator.pushNamed(context, '/designer/inventory');
-                        },
-                        child: const Text(
-                          'Inventory',
-                          style: TextStyle(
-                            fontSize: 12,
-                            letterSpacing: 1.8,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xff74756f),
-                          ),
-                        ),
-                      ),
+                      _NavLink(label: 'Activity', badge: _unread, onTap: () => _openTeam(0)),
+                      _NavLink(label: 'Team', onTap: () => _openTeam(1)),
                     ],
                   );
+                  final brandAndNav = narrow
+                      ? const _Brand()
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const _Brand(),
+                            const SizedBox(width: 24),
+                            navLinks,
+                          ],
+                        );
                   final searchBox = SizedBox(
                     width: narrow ? double.infinity : 230,
                     height: 42,
@@ -231,9 +238,11 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
                       children: [
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [brandAndNav, userRow],
+                          children: [brandAndNav, Flexible(child: userRow)],
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
+                        navLinks,
+                        const SizedBox(height: 8),
                         searchBox,
                       ],
                     );
@@ -259,6 +268,10 @@ class _DesignerDashboardState extends State<DesignerDashboard> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (_unread > 0) ...[
+                        _UnreadBanner(count: _unread, onTap: () => _openTeam(0)),
+                        const SizedBox(height: 24),
+                      ],
                       const Text('MY DESIGNS', style: TextStyle(fontSize: 13, letterSpacing: 2.2, fontWeight: FontWeight.w800)),
                       const SizedBox(height: 10),
                       const Text('Your design archive.', style: TextStyle(fontSize: 44, letterSpacing: -1.8, fontWeight: FontWeight.w800)),
@@ -525,4 +538,84 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       ),
     ),
   );
+}
+
+class _NavLink extends StatelessWidget {
+  const _NavLink({required this.label, required this.onTap, this.active = false, this.badge = 0});
+
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+  final int badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Text(
+      label,
+      style: TextStyle(
+        fontSize: 12,
+        letterSpacing: 1.8,
+        fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+        color: active ? const Color(0xff171817) : const Color(0xff5f605b),
+        decoration: active ? TextDecoration.underline : null,
+        decorationThickness: 2,
+      ),
+    );
+    return TextButton(
+      onPressed: onTap,
+      child: Badge(
+        isLabelVisible: badge > 0,
+        label: Text(badge > 99 ? '99+' : '$badge'),
+        offset: const Offset(10, -8),
+        child: Padding(
+          padding: EdgeInsets.only(right: badge > 0 ? 10 : 0),
+          child: text,
+        ),
+      ),
+    );
+  }
+}
+
+class _UnreadBanner extends StatelessWidget {
+  const _UnreadBanner({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = count > 99 ? '99+' : '$count';
+    return Semantics(
+      button: true,
+      liveRegion: true,
+      label: '$label new updates from your inventory managers. Open activity.',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xfffbfdea),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: const Color(0xffd9ee57), width: 1.5),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.notifications_active_outlined, color: Color(0xff171817)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '$label new update${count == 1 ? '' : 's'} from your inventory managers',
+                  style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xff171817)),
+                ),
+              ),
+              const Text('View activity', style: TextStyle(fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

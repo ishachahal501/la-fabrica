@@ -42,9 +42,11 @@ class ApparelMockup extends StatelessWidget {
         alignment: Alignment.topCenter,
         children: [
           if (!transparentGarment)
-            CustomPaint(
-              size: Size(width, height),
-              painter: _ApparelVectorPainter(type: type, color: color),
+            RepaintBoundary(
+              child: CustomPaint(
+                size: Size(width, height),
+                painter: _ApparelVectorPainter(type: type, color: color),
+              ),
             ),
           Positioned(
             top: printTop,

@@ -17,6 +17,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
   final Set<String> _updatingIds = {};
   String _searchQuery = '';
   String _statusFilter = 'all'; // 'all', 'low', 'critical', 'healthy'
+  List<Map<String, dynamic>> _designers = [];
+  String _designerFilter = ''; // '' = every designer this manager works for
 
   @override
   void initState() {
@@ -29,14 +31,27 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
     if (mounted && name != null && name.isNotEmpty) {
       setState(() => _userName = name);
     }
+    await _loadDesigners();
     await _fetchData();
+  }
+
+  Future<void> _loadDesigners() async {
+    final raw = await _apiService.getMyDesigners();
+    if (!mounted) return;
+    setState(() {
+      _designers = raw.map((d) => Map<String, dynamic>.from(d as Map)).toList();
+      if (_designerFilter.isNotEmpty && !_designers.any((d) => d['id'].toString() == _designerFilter)) {
+        _designerFilter = '';
+      }
+    });
   }
 
   Future<void> _fetchData({bool showLoader = true}) async {
     if (!mounted) return;
     if (showLoader) setState(() => _isLoading = true);
-    final items = await _apiService.getInventory();
-    final summary = await _apiService.getInventorySummary();
+    final scope = _designerFilter.isEmpty ? null : _designerFilter;
+    final items = await _apiService.getInventory(designerId: scope);
+    final summary = await _apiService.getInventorySummary(designerId: scope);
     if (mounted) {
       setState(() {
         _inventory = items;
@@ -44,6 +59,114 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _selectDesigner(String id) async {
+    if (_designerFilter == id) return;
+    setState(() => _designerFilter = id);
+    await _fetchData();
+  }
+
+  Future<void> _joinDesigner() async {
+    final code = await showDialog<String>(context: context, builder: (_) => const _JoinDesignerDialog());
+    if (code == null || code.isEmpty || !mounted) return;
+    final res = await _apiService.acceptInvitation(code);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.ok ? (res.body['message']?.toString() ?? 'Designer added.') : res.message),
+        backgroundColor: res.ok ? const Color(0xff181a18) : Colors.red.shade700,
+      ),
+    );
+    if (res.ok) {
+      await _loadDesigners();
+      await _fetchData();
+    }
+  }
+
+  Future<void> _editContact() async {
+    final phone = await _apiService.getUserPhone();
+    if (!mounted) return;
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => _ContactDialog(initialName: _userName, initialPhone: phone),
+    );
+    if (result == null || !mounted) return;
+    final res = await _apiService.updateProfile(name: result['name'], phone: result['phone']);
+    if (!mounted) return;
+    if (res.ok) {
+      setState(() => _userName = res.body['name']?.toString() ?? _userName);
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.ok ? 'Contact details updated. Your designers can see them.' : res.message),
+        backgroundColor: res.ok ? const Color(0xff181a18) : Colors.red.shade700,
+      ),
+    );
+  }
+
+  Widget _designerBar() {
+    final multiple = _designers.length > 1;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: const Color(0xffe2e0d8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text(
+                'WORKING FOR',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.4),
+              ),
+              OutlinedButton.icon(
+                onPressed: _joinDesigner,
+                icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                label: const Text('Join another designer'),
+              ),
+              TextButton.icon(
+                onPressed: _editContact,
+                icon: const Icon(Icons.badge_outlined, size: 18),
+                label: const Text('My contact details'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_designers.isEmpty)
+            const Text(
+              'You are not linked to any designer yet. Ask a designer for an invitation code, then choose Join another designer.',
+              style: TextStyle(color: Color(0xff5f605b)),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (multiple)
+                  ChoiceChip(
+                    label: Text('All designers (${_designers.length})'),
+                    selected: _designerFilter.isEmpty,
+                    onSelected: (_) => _selectDesigner(''),
+                  ),
+                for (final d in _designers)
+                  ChoiceChip(
+                    label: Text(d['name'].toString()),
+                    selected: multiple ? _designerFilter == d['id'].toString() : true,
+                    onSelected: (_) => _selectDesigner(multiple ? d['id'].toString() : ''),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
   }
 
   Future<bool> _updateStock(String id, String action, int quantity, {String? note}) async {
@@ -205,7 +328,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
         ],
       ),
     );
-    controller.dispose();
+    // Dispose after the dialog's closing animation has finished.
+    Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
 
     if (result != null) {
       final res = await _apiService.updateInventoryItem(
@@ -276,20 +400,19 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final narrow = constraints.maxWidth < 820;
-                  final brandAndBadge = Row(
-                    mainAxisSize: MainAxisSize.min,
+                  final brandAndBadge = Wrap(
+                    spacing: 16,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      InkWell(
-                        onTap: () {},
-                        child: const Row(
-                          children: [
-                            Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
-                            SizedBox(width: 4),
-                            Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
-                          ],
-                        ),
+                      const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('LA', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 23, letterSpacing: -1)),
+                          SizedBox(width: 4),
+                          Text('FÁBRICA', style: TextStyle(fontWeight: FontWeight.w300, fontSize: 23, letterSpacing: -1)),
+                        ],
                       ),
-                      const SizedBox(width: 16),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -351,7 +474,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                       children: [
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [brandAndBadge, userRow],
+                          children: [Flexible(child: brandAndBadge), const SizedBox(width: 8), Flexible(child: userRow)],
                         ),
                         const SizedBox(height: 12),
                         searchBox,
@@ -404,6 +527,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 20),
+                      _designerBar(),
                       const SizedBox(height: 24),
 
                       // FEATURE 3: STOCK HEALTH BANNER
@@ -551,10 +676,21 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen> {
                                           ),
                                           const SizedBox(width: 12),
                                           Expanded(
-                                            child: Text(
-                                              item['productName'] ?? 'Product',
-                                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                                              overflow: TextOverflow.ellipsis,
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item['productName'] ?? 'Product',
+                                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                                if (_designers.length > 1 && (item['designerName'] ?? '').toString().isNotEmpty)
+                                                  Text(
+                                                    'for ${item['designerName']}',
+                                                    style: const TextStyle(fontSize: 12, color: Color(0xff5f605b)),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                              ],
                                             ),
                                           ),
                                         ],
@@ -1068,6 +1204,123 @@ class _StatusChip extends StatelessWidget {
           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color),
         ),
       ),
+    );
+  }
+}
+
+/// Asks for an invitation code. Owns its controller so it is disposed safely with the dialog.
+class _JoinDesignerDialog extends StatefulWidget {
+  const _JoinDesignerDialog();
+
+  @override
+  State<_JoinDesignerDialog> createState() => _JoinDesignerDialogState();
+}
+
+class _JoinDesignerDialogState extends State<_JoinDesignerDialog> {
+  final TextEditingController _code = TextEditingController();
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Join another designer'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Enter the invitation code the designer sent you. You keep your current designers.'),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _code,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            onSubmitted: (v) => Navigator.pop(context, v.trim()),
+            decoration: const InputDecoration(
+              labelText: 'Invitation code',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _code.text.trim()),
+          child: const Text('Join'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Edit the name and phone number your designers see.
+class _ContactDialog extends StatefulWidget {
+  const _ContactDialog({required this.initialName, required this.initialPhone});
+
+  final String initialName;
+  final String initialPhone;
+
+  @override
+  State<_ContactDialog> createState() => _ContactDialogState();
+}
+
+class _ContactDialogState extends State<_ContactDialog> {
+  late final TextEditingController _name = TextEditingController(text: widget.initialName);
+  late final TextEditingController _phone = TextEditingController(text: widget.initialPhone);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('My contact details'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'The designers you work for can see your name, email and phone number so they can reach you. Nobody else can.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _name,
+              autofillHints: const [AutofillHints.name],
+              decoration: const InputDecoration(labelText: 'Name', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              autofillHints: const [AutofillHints.telephoneNumber],
+              decoration: const InputDecoration(
+                labelText: 'Phone (optional)',
+                helperText: 'Include the country code, for example +91 98765 43210',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, {'name': _name.text.trim(), 'phone': _phone.text.trim()}),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

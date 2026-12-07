@@ -25,6 +25,7 @@ class _AuthScreenState extends State<AuthScreen> {
   final _confirmPasswordController = TextEditingController();
 
   final _inviteCodeController = TextEditingController();
+  final _phoneController = TextEditingController();
   final _apiService = ApiService();
   bool _isLoading = false;
   String? _errorMessage;
@@ -36,6 +37,7 @@ class _AuthScreenState extends State<AuthScreen> {
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     _inviteCodeController.dispose();
+    _phoneController.dispose();
     super.dispose();
   }
 
@@ -64,6 +66,7 @@ class _AuthScreenState extends State<AuthScreen> {
         password: _passwordController.text,
         role: widget.role,
         inviteCode: widget.role == 'inventory' ? _inviteCodeController.text.trim() : null,
+        phone: widget.role == 'inventory' ? _phoneController.text.trim() : null,
       );
     } else {
       res = await _apiService.login(
@@ -243,6 +246,34 @@ class _AuthScreenState extends State<AuthScreen> {
                             const SizedBox(height: 20),
 
                             if (isRegister && !isDesigner) ...[
+                              const Text('PHONE (OPTIONAL)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Shared only with the designers you work for, so they can reach you.',
+                                style: TextStyle(fontSize: 12, color: Color(0xff5f605b)),
+                              ),
+                              const SizedBox(height: 8),
+                              TextFormField(
+                                controller: _phoneController,
+                                keyboardType: TextInputType.phone,
+                                autofillHints: const [AutofillHints.telephoneNumber],
+                                decoration: const InputDecoration(
+                                  hintText: '+91 98765 43210',
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.zero),
+                                  isDense: true,
+                                ),
+                                validator: (v) {
+                                  if (v == null || v.trim().isEmpty) return null;
+                                  if (!RegExp(r'^[+()\-\s.0-9]{6,25}$').hasMatch(v.trim())) {
+                                    return 'Enter a valid phone number';
+                                  }
+                                  return null;
+                                },
+                              ),
+                              const SizedBox(height: 20),
+                            ],
+
+                            if (isRegister && !isDesigner) ...[
                               const Text('DESIGNER INVITATION CODE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.2)),
                               const SizedBox(height: 8),
                               TextFormField(
@@ -255,7 +286,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                 ),
                                 validator: (v) {
                                   if (v == null || v.trim().isEmpty) {
-                                    return 'An invitation code from your designer is required';
+                                    return 'An invitation code from your designer is required (you can add more designers later)';
                                   }
                                   return null;
                                 },

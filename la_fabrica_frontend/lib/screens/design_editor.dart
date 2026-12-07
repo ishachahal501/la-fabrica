@@ -375,9 +375,14 @@ class _DesignEditorState extends State<DesignEditor> {
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    final focusedWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusedWidget is EditableText) {
-      return KeyEventResult.ignored;
+    FocusNode? activeFocus = FocusManager.instance.primaryFocus;
+    while (activeFocus != null) {
+      final BuildContext? focusContext = activeFocus.context;
+      if (focusContext != null &&
+          (focusContext.widget is EditableText || focusContext.widget is TextField)) {
+        return KeyEventResult.ignored;
+      }
+      activeFocus = activeFocus.parent;
     }
 
     final isCtrlOrCmd = HardwareKeyboard.instance.isControlPressed ||
@@ -410,12 +415,8 @@ class _DesignEditorState extends State<DesignEditor> {
     } else if (isCtrlOrCmd && event.logicalKey == LogicalKeyboardKey.keyD) {
       _duplicateSelected();
       return KeyEventResult.handled;
-    } else if (event.logicalKey == LogicalKeyboardKey.delete ||
-        event.logicalKey == LogicalKeyboardKey.backspace) {
-      if (_selectedElementId != null) {
-        _deleteElement(_selectedElementId!);
-        return KeyEventResult.handled;
-      }
+    // Object deletion is available only from the explicit Delete button.
+    // Backspace is reserved for editing text.
     } else if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_selectedElementId != null) {
         setState(() => _selectedElementId = null);
